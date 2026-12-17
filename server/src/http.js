@@ -1,4 +1,6 @@
+import fs from 'node:fs'
 import http from 'node:http'
+import path from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
 
 function authorized(req, adminToken) {
@@ -41,7 +43,16 @@ function readBody(req) {
   })
 }
 
-export function createApp({ store, adminToken, allowedOrigins, room, voices }) {
+const contentTypes = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+}
+
+export function createApp({ store, adminToken, allowedOrigins, room, voices, assetsDir = null }) {
   return http.createServer(async (req, res) => {
     applyCors(req, res, allowedOrigins)
     if (req.method === 'OPTIONS') {
@@ -87,6 +98,17 @@ export function createApp({ store, adminToken, allowedOrigins, room, voices }) {
         const saved = store.loadGuhwoo()
         if (!saved.apiKey) return send(res, 400, { error: 'apiKey' })
         return send(res, 200, { voices: await voices(saved.apiKey) })
+      }
+      if (assetsDir && req.method === 'GET') {
+        const pages = { '/admin': 'admin.html', '/host': 'host.html', '/watch': 'watch.html', '/': 'host.html' }
+        const relative = pages[url.pathname] || url.pathname.replace(/^[/\\]+/, '')
+        const root = path.resolve(assetsDir)
+        const file = path.resolve(root, relative)
+        if ((file === root || file.startsWith(root + path.sep)) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+          res.writeHead(200, { 'content-type': contentTypes[path.extname(file)] || 'application/octet-stream' })
+          fs.createReadStream(file).pipe(res)
+          return
+        }
       }
       send(res, 404, { error: 'not found' })
     } catch (error) {
