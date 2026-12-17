@@ -54,6 +54,24 @@ export function createApp({ store, adminToken, allowedOrigins, room, voices }) {
       if (req.method === 'GET' && url.pathname === '/api/funloom') return send(res, 200, store.publicFunloom())
       if (req.method === 'GET' && url.pathname === '/api/guhwoo') return send(res, 200, store.publicGuhwoo())
       if (req.method === 'GET' && url.pathname === '/api/live') return send(res, 200, room.getState())
+      if (req.method === 'POST' && url.pathname === '/api/live') {
+        const body = await readBody(req)
+        if (typeof body.playerId !== 'string' || !body.playerId.trim()) return send(res, 400, { error: 'playerId' })
+        if (typeof body.nickname !== 'string') return send(res, 400, { error: 'nickname' })
+        if (!(body.avatarUrl === null || (typeof body.avatarUrl === 'string' && body.avatarUrl.startsWith('https://')))) {
+          return send(res, 400, { error: 'avatarUrl' })
+        }
+        const state = await room.start({
+          playerId: body.playerId.trim(),
+          nickname: body.nickname,
+          avatarUrl: body.avatarUrl,
+        }, store.loadGuhwoo())
+        return send(res, 200, state)
+      }
+      if (req.method === 'DELETE' && url.pathname === '/api/live') {
+        const body = await readBody(req)
+        return send(res, 200, await room.stop(body.playerId))
+      }
       if (url.pathname.startsWith('/api/admin/') && !authorized(req, adminToken)) {
         return send(res, 401, { error: '口令不正确' })
       }
