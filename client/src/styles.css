@@ -1,0 +1,82 @@
+:root {
+  color: #1c1917;
+  background: #f6f3ee;
+  font-family: "Segoe UI", "PingFang SC", sans-serif;
+  line-height: 1.5;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+}
+
+a { color: #9a3412; }
+
+.shell {
+  width: min(960px, calc(100% - 32px));
+  margin: 0 auto;
+  padding: 28px 0 48px;
+}
+
+nav {
+  display: flex;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+h1 { font-size: 28px; margin: 0 0 8px; }
+p.lead { margin-top: 0; color: #57534e; }
+
+form, .card, .log {
+  background: white;
+  border: 1px solid #e7e5e4;
+  border-radius: 12px;
+  padding: 16px;
+  margin-top: 16px;
+}
+
+label { display: block; margin: 12px 0; }
+input, textarea, select, button {
+  font: inherit;
+  width: 100%;
+  box-sizing: border-box;
+}
+input, textarea, select {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: 1px solid #d6d3d1;
+  border-radius: 8px;
+  background: white;
+}
+textarea { min-height: 88px; }
+button {
+  width: auto;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: #9a3412;
+  color: white;
+  cursor: pointer;
+}
+button:disabled { background: #a8a29e; cursor: not-allowed; }
+.row { display: flex; gap: 8px; align-items: center; }
+.error { color: #b91c1c; }
+.mask { color: #57534e; }
+video {
+  width: 100%;
+  background: black;
+  border-radius: 12px;
+  max-height: 70vh;
+}
+.stage { position: relative; }
+.caption {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  color: white;
+  text-align: center;
+  text-shadow: 0 1px 2px black;
+}
+.log li { margin: 8px 0; }
+.avatar { width: 28px; height: 28px; border-radius: 50%; vertical-align: middle; margin-right: 6px; }

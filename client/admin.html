@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>管理后台</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <nav>
+        <a href="/admin">管理后台</a>
+        <a href="/host">主播</a>
+        <a href="/watch">观众</a>
+      </nav>
+      <h1>管理后台</h1>
+      <p class="lead">这里配置 Funloom 登录和 Guhwoo 角色。不需要 Funloom 登录。</p>
+      <label>管理口令
+        <input id="token" type="password" autocomplete="current-password" />
+      </label>
+      <p id="error" class="error"></p>
+      <form id="funloom">
+        <h2>Funloom 登录</h2>
+        <label>应用 ID <input name="appId" required /></label>
+        <label>API 地址 <input name="apiBaseUrl" required /></label>
+        <label>前端地址 <input name="frontendBaseUrl" required /></label>
+        <label>宿主源站 <input name="hostOrigin" placeholder="可留空" /></label>
+        <button type="submit">保存登录参数</button>
+      </form>
+      <form id="guhwoo">
+        <h2>Guhwoo</h2>
+        <p>语言 zh，大脑 hosted。这两项不能修改。</p>
+        <p class="mask" id="key-mask"></p>
+        <label>API 密钥 <input name="apiKey" type="password" placeholder="已保存时留空表示不修改" /></label>
+        <label>形象图片 URL <input name="image" required /></label>
+        <label>外貌描述 <textarea name="description" required></textarea></label>
+        <label>声音
+          <select name="voicePreset"></select>
+          <input name="voice" required placeholder="预设或一句声音描述" />
+        </label>
+        <label>人设 <textarea name="persona" required></textarea></label>
+        <label>画幅
+          <select name="aspectRatio">
+            <option value="auto">auto</option>
+            <option value="9:16">9:16</option>
+            <option value="16:9">16:9</option>
+          </select>
+        </label>
+        <button type="submit">保存角色</button>
+      </form>
+    </main>
+    <script type="module" src="/src/admin.ts"></script>
+  </body>
+</html>

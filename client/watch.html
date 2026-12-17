@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>观众</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <nav>
+        <a href="/admin">管理后台</a>
+        <a href="/host">主播</a>
+        <a href="/watch">观众</a>
+      </nav>
+      <h1>观众</h1>
+      <p id="gate" class="lead"></p>
+      <section id="studio" hidden>
+        <p id="player"></p>
+        <div class="stage">
+          <video id="video" autoplay playsinline></video>
+          <p id="caption" class="caption"></p>
+        </div>
+        <p id="status"></p>
+        <form id="chat">
+          <label>评论 <input name="text" maxlength="200" /></label>
+          <button type="submit">发送</button>
+          <p id="error" class="error"></p>
+        </form>
+        <ul class="log" id="log"></ul>
+      </section>
+    </main>
+    <script type="module" src="/src/watch.ts"></script>
+  </body>
+</html>
