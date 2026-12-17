@@ -1,0 +1,87 @@
+import http from 'node:http'
+import { timingSafeEqual } from 'node:crypto'
+
+function authorized(req, adminToken) {
+  const header = req.headers.authorization || ''
+  const token = header.startsWith('Bearer ') ? header.slice(7) : ''
+  if (!adminToken || !token) return false
+  const left = Buffer.from(token)
+  const right = Buffer.from(adminToken)
+  return left.length === right.length && timingSafeEqual(left, right)
+}
+
+function send(res, status, body) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
+  res.end(JSON.stringify(body))
+}
+
+function applyCors(req, res, allowedOrigins) {
+  const origin = req.headers.origin
+  if (origin && allowedOrigins.includes(origin)) {
+    res.setHeader('access-control-allow-origin', origin)
+    res.setHeader('vary', 'Origin')
+    res.setHeader('access-control-allow-methods', 'GET,POST,PUT,DELETE,OPTIONS')
+    res.setHeader('access-control-allow-headers', 'authorization,content-type')
+  }
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    req.on('data', (chunk) => chunks.push(chunk))
+    req.on('end', () => {
+      if (chunks.length === 0) return resolve({})
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      } catch {
+        reject(Object.assign(new Error('invalid json'), { status: 400 }))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+export function createApp({ store, adminToken, allowedOrigins, room, voices }) {
+  return http.createServer(async (req, res) => {
+    applyCors(req, res, allowedOrigins)
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    const url = new URL(req.url, 'http://localhost')
+    try {
+      if (req.method === 'GET' && url.pathname === '/api/funloom') return send(res, 200, store.publicFunloom())
+      if (req.method === 'GET' && url.pathname === '/api/guhwoo') return send(res, 200, store.publicGuhwoo())
+      if (req.method === 'GET' && url.pathname === '/api/live') return send(res, 200, room.getState())
+      if (url.pathname.startsWith('/api/admin/') && !authorized(req, adminToken)) {
+        return send(res, 401, { error: '口令不正确' })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/admin/funloom') return send(res, 200, store.adminFunloom())
+      if (req.method === 'PUT' && url.pathname === '/api/admin/funloom') {
+        return send(res, 200, store.saveFunloom(await readBody(req)))
+      }
+      if (req.method === 'GET' && url.pathname === '/api/admin/config') return send(res, 200, store.adminGuhwoo())
+      if (req.method === 'PUT' && url.pathname === '/api/admin/config') {
+        return send(res, 200, store.saveGuhwoo(await readBody(req)))
+      }
+      if (req.method === 'GET' && url.pathname === '/api/admin/voices') {
+        const saved = store.loadGuhwoo()
+        if (!saved.apiKey) return send(res, 400, { error: 'apiKey' })
+        return send(res, 200, { voices: await voices(saved.apiKey) })
+      }
+      send(res, 404, { error: 'not found' })
+    } catch (error) {
+      send(res, error.status || 400, { error: error.message })
+    }
+  })
+}
+
+export function listen(server) {
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      server.unref()
+      resolve(`http://127.0.0.1:${server.address().port}`)
+    })
+  })
+}
