@@ -11,6 +11,8 @@ const voiceInput = guhwooForm.voice as HTMLInputElement
 tokenInput.value = sessionStorage.getItem('live.adminToken') || ''
 tokenInput.addEventListener('change', () => {
   sessionStorage.setItem('live.adminToken', tokenInput.value)
+  const appId = funloomForm.elements.namedItem('appId')
+  if (appId instanceof HTMLInputElement && appId.value.trim()) return
   load().catch(showError)
 })
 
