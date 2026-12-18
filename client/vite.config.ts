@@ -1,5 +1,7 @@
 import { defineConfig } from 'vite'
 
+const apiOrigin = process.env.LIVE_API_ORIGIN || 'http://127.0.0.1:3000'
+
 export default defineConfig({
   build: {
     rollupOptions: {
@@ -10,10 +12,24 @@ export default defineConfig({
     },
   },
   server: {
+    host: true,
+    allowedHosts: true,
+    port: 5173,
+    strictPort: true,
     proxy: {
-      '/api': 'http://localhost:3000',
-      '/media': 'http://localhost:3000',
-      '/ws': { target: 'ws://localhost:3000', ws: true },
+      '/api': apiOrigin,
+      '/media': apiOrigin,
+      '/ws': {
+        target: apiOrigin.replace(/^http/, 'ws'),
+        ws: true,
+        configure(proxy) {
+          proxy.on('proxyReqWs', (proxyReq, req) => {
+            const forwarded = req.headers['x-forwarded-for']
+            const ip = (typeof forwarded === 'string' && forwarded.split(',')[0].trim()) || req.socket.remoteAddress || ''
+            if (ip) proxyReq.setHeader('x-forwarded-for', ip)
+          })
+        },
+      },
     },
   },
 })

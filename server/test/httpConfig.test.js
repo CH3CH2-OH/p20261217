@@ -57,13 +57,16 @@ test('guhwoo admin response never contains the full key', async () => {
       persona: '人设',
       aspectRatio: 'auto',
       ingestHost: '203.0.113.10',
+      hostName: 'Aster',
     }),
   })
   const body = await saved.json()
+  assert.equal(body.hostName, 'Aster')
   assert.equal(body.apiKeyMask, '••••cret')
   assert.equal(JSON.stringify(body).includes('gw_live_secret'), false)
   const pub = await (await fetch(base + '/api/guhwoo')).json()
   assert.equal(pub.configured, true)
+  assert.equal(pub.hostName, 'Aster')
   assert.equal(pub.language, 'zh')
   assert.equal(pub.brain, 'hosted')
   assert.equal(JSON.stringify(pub).includes('rtmp://'), false)

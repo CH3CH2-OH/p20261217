@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { readJson, writeJsonAtomic } from './atomicJson.js'
+import { normalizeSlots } from './broadcastSchedule.js'
 
 export function buildRtmpUrl(ingestHost, streamKey, port = Number(process.env.RTMP_PORT || 1935)) {
   return `rtmp://${ingestHost}:${port}/live/${streamKey}`
@@ -100,6 +101,24 @@ function normalizeIdle(value) {
   return { idlePrompt: '', idleActions: actions }
 }
 
+function virtualOnlineCount(value, strict) {
+  if (value == null || value === '') return 0
+  const number = typeof value === 'number' ? value : Number(String(value).trim())
+  if (!Number.isInteger(number) || number < 0 || number > 1000000) {
+    if (strict) throw new Error('虚拟在线人数不正确')
+    return 0
+  }
+  return number
+}
+
+function readSlots(value) {
+  try {
+    return normalizeSlots(value)
+  } catch {
+    return []
+  }
+}
+
 function originOnly(value) {
   try {
     const url = new URL(value)
@@ -113,10 +132,12 @@ export function createConfigStore({ dataDir, projectRoot }) {
   const funloomFile = path.join(dataDir, 'funloom.json')
   const guhwooFile = path.join(dataDir, 'guhwoo.json')
   const scheduleFile = path.join(dataDir, 'schedule.json')
-  const emptySchedule = { enabled: false, startTime: '09:00', endTime: '22:00' }
+  const broadcastFile = path.join(dataDir, 'broadcasts.json')
+  const emptySchedule = { enabled: false, startTime: '09:00', endTime: '22:00', replayUrl: '', saveVideo: false, slots: [], virtualOnline: 0 }
+  let openBroadcast = null
   const emptyFunloom = { appId: '', apiBaseUrl: '', frontendBaseUrl: '', hostOrigin: '', appSecret: '' }
   const emptyGuhwoo = {
-    apiKey: '', image: '', description: '', voice: '', persona: '', aspectRatio: 'auto',
+    apiKey: '', hostName: '', image: '', description: '', voice: '', persona: '', aspectRatio: 'auto',
     ingestHost: '', ingestPort: 1935, streamKey: '',
     brain: 'hosted', language: 'zh', maxDurationSeconds: null, idleTimeoutSeconds: null,
     idlePrompt: '', idleActions: [], voiceSource: 'platform', startImage: '', scenes: [], extraRtmpUrls: [],
@@ -182,6 +203,7 @@ export function createConfigStore({ dataDir, projectRoot }) {
       const configured = guhwooReady(value)
       return {
         configured,
+        hostName: value.hostName || '',
         image: configured ? value.image : null,
         description: configured ? value.description : null,
         voice: configured ? value.voice : null,
@@ -222,6 +244,7 @@ export function createConfigStore({ dataDir, projectRoot }) {
       const voiceSource = text(input?.voiceSource) || 'platform'
       const value = {
         apiKey: text(input?.apiKey) || existing.apiKey,
+        hostName: text(input?.hostName),
         image: text(input?.image),
         description: text(input?.description),
         voice: text(input?.voice),
@@ -241,6 +264,7 @@ export function createConfigStore({ dataDir, projectRoot }) {
         ingestPort: portNumber(input?.ingestPort, existing.ingestPort || 1935),
         streamKey: existing.streamKey || randomBytes(9).toString('hex'),
       }
+      if (codePoints(value.hostName) > 32) throw new Error('hostName')
       if (!value.apiKey) throw new Error('apiKey')
       if (!validIngestHost(value.ingestHost)) throw new Error('ingestHost')
       if (!httpsUrl(value.image)) throw new Error('image')
@@ -260,17 +284,44 @@ export function createConfigStore({ dataDir, projectRoot }) {
       const value = { ...emptySchedule, ...readJson(scheduleFile, {}) }
       const startTime = /^([01]\d|2[0-3]):([0-5]\d)$/.test(value.startTime) ? value.startTime : emptySchedule.startTime
       const endTime = /^([01]\d|2[0-3]):([0-5]\d)$/.test(value.endTime) ? value.endTime : emptySchedule.endTime
-      return { enabled: value.enabled === true, startTime, endTime }
+      const replayUrl = httpsUrl(text(value.replayUrl)) ? text(value.replayUrl) : ''
+      const slots = readSlots(value.slots)
+      const virtualOnline = virtualOnlineCount(value.virtualOnline, false)
+      return { enabled: value.enabled === true, startTime, endTime, replayUrl, saveVideo: value.saveVideo === true, slots, virtualOnline }
     },
     saveSchedule(input) {
       const startTime = text(input?.startTime)
       const endTime = text(input?.endTime)
+      const replayUrl = text(input?.replayUrl)
+      const slots = normalizeSlots(input?.slots)
+      const virtualOnline = virtualOnlineCount(input?.virtualOnline, true)
       if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(startTime)) throw new Error('开播时间不正确')
       if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(endTime)) throw new Error('关播时间不正确')
       if (startTime === endTime) throw new Error('开播时间和关播时间不能相同')
-      const value = { enabled: input?.enabled === true, startTime, endTime }
+      if (replayUrl && !httpsUrl(replayUrl)) throw new Error('回放地址必须是 https')
+      const value = { enabled: input?.enabled === true, startTime, endTime, replayUrl, saveVideo: input?.saveVideo === true, slots, virtualOnline }
       writeJsonAtomic(scheduleFile, value)
       return value
+    },
+    beginBroadcast(now = new Date()) {
+      if (openBroadcast) return
+      openBroadcast = { startedAt: now.toISOString() }
+    },
+    finishBroadcast(now = new Date(), stats = {}) {
+      if (!openBroadcast) return null
+      const seconds = Math.max(0, Math.round((now.getTime() - new Date(openBroadcast.startedAt).getTime()) / 1000))
+      const viewers = Number.isInteger(stats.viewers) && stats.viewers > 0 ? stats.viewers : 0
+      const chats = Number.isInteger(stats.chats) && stats.chats > 0 ? stats.chats : 0
+      const record = { startedAt: openBroadcast.startedAt, endedAt: now.toISOString(), seconds, viewers, chats }
+      const records = [record, ...this.broadcastRecords()].slice(0, 20)
+      writeJsonAtomic(broadcastFile, records)
+      openBroadcast = null
+      return record
+    },
+    broadcastRecords() {
+      const value = readJson(broadcastFile, [])
+      if (!Array.isArray(value)) return []
+      return value.filter((item) => item && item.startedAt && item.endedAt).slice(0, 20)
     },
   }
 }

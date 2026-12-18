@@ -18,18 +18,24 @@ function emptyMonitor() {
   return { whepUrl: null, rtmp: [], warning: null, billedSeconds: null, image: null }
 }
 
-export function createLiveRoom({ openSession, now = () => Date.now(), schedule = (fn, ms) => setTimeout(fn, ms), cancel = (id) => clearTimeout(id), dialoguePolicy = 'latest' }) {
+export function createLiveRoom({ openSession, now = () => Date.now(), schedule = (fn, ms) => setTimeout(fn, ms), cancel = (id) => clearTimeout(id), dialoguePolicy = 'latest', hostName = () => '' }) {
+  function characterName() {
+    const name = String(hostName() || '').trim()
+    return name || '主播'
+  }
   const listeners = new Set()
   let status = 'idle'
   let sessionId = null
   let handle = null
   let monitor = emptyMonitor()
+  let replying = null
   const dialogue = createDialoguePolicy(dialoguePolicy, {
     now,
     schedule,
     cancel,
     deliver(line) {
       if (status !== 'live' || !handle) return
+      replying = { nickname: String(line.nickname || '').trim() || '观众', text: String(line.text || '') }
       return handle.userText(line.text, line.nickname)
     },
   })
@@ -48,6 +54,7 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
     sessionId = null
     handle = null
     monitor = emptyMonitor()
+    replying = null
     dialogue.reset()
     emitState()
   }
@@ -95,8 +102,8 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
         handle.subscribe((event) => {
           remember(event)
           if (event.type === 'speech.started') {
-            emit({ type: 'speech', say: event.say, start: event.start, end: event.end })
-            emit({ type: 'chat', from: 'character', playerId: null, nickname: '主播', avatarUrl: null, text: event.say })
+            emit({ type: 'speech', say: event.say, start: event.start, end: event.end, hostName: characterName(), replyTo: replying })
+            emit({ type: 'chat', from: 'character', playerId: null, nickname: characterName(), avatarUrl: '', text: event.say })
             dialogue.spoken(event)
           } else if (event.type === 'session.warning' && event.warning === 'expiring') {
             emit({ type: 'session.warning', warning: 'expiring' })
@@ -130,10 +137,13 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
         throw httpError(502, '直播已在本地结束，但 Guhwoo 会话关闭失败')
       }
     },
-    async chat(player, text) {
+    async chat(player, text, tier = '', seconds = 0, price = null) {
       const value = text.trim()
       if (!value) throw httpError(400, '评论不能为空')
       if (points(value) > 200) throw httpError(400, '评论不能超过 200 字')
+      const tone = ['blue', 'green', 'yellow', 'red'].includes(tier) ? tier : ''
+      const duration = Number.isInteger(seconds) && seconds > 0 && seconds <= 86400 ? seconds : 0
+      const amount = Number.isInteger(price) && price >= 0 ? price : null
       emit({
         type: 'chat',
         from: 'viewer',
@@ -141,6 +151,7 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
         nickname: player.nickname,
         avatarUrl: player.avatarUrl,
         text: value,
+        ...(tone ? { tier: tone, ...(amount !== null ? { price: amount } : {}), ...(duration ? { seconds: duration } : {}) } : {}),
       })
       if (status === 'live' && handle) await dialogue.offer({ text: value, nickname: player.nickname })
     },

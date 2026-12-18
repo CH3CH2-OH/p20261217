@@ -85,6 +85,20 @@ test('guhwoo save masks the key and an empty key keeps the old one', () => {
   assert.equal(store.loadGuhwoo().aspectRatio, 'auto')
   assert.equal(store.loadGuhwoo().brain, 'hosted')
   assert.equal(store.loadGuhwoo().language, 'zh')
+  assert.equal(store.publicGuhwoo().hostName, '')
+  store.saveGuhwoo({
+    apiKey: '',
+    hostName: 'Aster',
+    image: 'https://example.com/b.png',
+    description: '外貌',
+    voice: '温柔女声',
+    persona: '主持',
+    ingestHost: '203.0.113.10',
+  })
+  assert.equal(store.publicGuhwoo().hostName, 'Aster')
+  assert.throws(() => store.saveGuhwoo({
+    apiKey: '', image: 'https://example.com/b.png', description: '外貌', voice: '温柔女声', persona: '主持', ingestHost: '203.0.113.10', hostName: '名'.repeat(33),
+  }), /hostName/)
 })
 
 test('guhwoo session settings are saved and extra push urls stay off the public view', () => {

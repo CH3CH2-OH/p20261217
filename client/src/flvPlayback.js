@@ -4,14 +4,16 @@ export function playLiveFlv(video, url, {
   schedule = setTimeout,
   cancel = clearTimeout,
   onPlaying = () => {},
+  autoplay = true,
 } = {}) {
-  if (!supported) return { supported: false, stop() {} }
+  if (!supported) return { supported: false, play() {}, stop() {} }
   video.muted = true
   let stopped = false
   let player = null
   let timer = null
   let attempt = 0
   let recovering = false
+  let hold = autoplay === false
 
   function destroy(current) {
     try { current.pause() } catch { /* already gone */ }
@@ -41,6 +43,13 @@ export function playLiveFlv(video, url, {
     })
     current.attachMediaElement(video)
     current.load()
+    if (hold) {
+      const freeze = () => {
+        video.removeEventListener('playing', freeze)
+        if (hold) video.pause()
+      }
+      video.addEventListener('playing', freeze)
+    }
     Promise.resolve(current.play()).catch(() => {})
   }
 
@@ -48,6 +57,10 @@ export function playLiveFlv(video, url, {
   start()
   return {
     supported: true,
+    play() {
+      hold = false
+      if (player) Promise.resolve(player.play()).catch(() => {})
+    },
     stop() {
       stopped = true
       video.removeEventListener('playing', played)

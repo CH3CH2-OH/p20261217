@@ -65,9 +65,34 @@ test('only the host can stop, and chat is validated before userText', async () =
   assert.deepEqual(sent, ['你好'])
   listener({ type: 'speech.started', say: '欢迎', start: 1, end: 2 })
   listener({ type: 'speech.started', say: '欢迎', start: 3, end: 4 })
-  assert.equal(events.filter((event) => event.type === 'chat' && event.from === 'character').length, 2)
+  const spoken = events.filter((event) => event.type === 'chat' && event.from === 'character')
+  assert.equal(spoken.length, 2)
+  assert.equal(spoken[0].nickname, '主播')
   await room.stop()
   assert.equal(room.getState().status, 'idle')
+})
+
+test('host speech uses the name saved in admin', async () => {
+  const events = []
+  let listener
+  const room = createLiveRoom({
+    hostName: () => 'Aster',
+    openSession: async () => ({
+      sessionId: 'sess_1',
+      ready: async () => {},
+      userText: async () => {},
+      subscribe: (fn) => { listener = fn; return () => {} },
+      close: async () => {},
+    }),
+  })
+  room.subscribe((event) => events.push(event))
+  await room.start(config)
+  await room.chat(player, '想听奇幻故事')
+  listener({ type: 'speech.started', say: '欢迎', start: 1, end: 2 })
+  const speech = events.find((event) => event.type === 'speech')
+  assert.equal(speech.hostName, 'Aster')
+  assert.deepEqual(speech.replyTo, { nickname: '甲', text: '想听奇幻故事' })
+  assert.equal(events.find((event) => event.from === 'character').nickname, 'Aster')
 })
 
 function fakeTime() {
@@ -191,6 +216,37 @@ test('public chat works while idle and is not sent to Guhwoo', async () => {
     avatarUrl: null,
     text: '没开播也能说',
   }])
+})
+
+test('only colored danmaku tiers are marked on public chat', async () => {
+  const events = []
+  const room = createLiveRoom({ openSession: async () => { throw new Error('unused') } })
+  room.subscribe((event) => events.push(event))
+  await room.chat(player, '蓝色', 'blue', 30)
+  await room.chat(player, '普通', 'plain', 30)
+  await room.chat(player, '乱写', 'gold', 30)
+  const chats = events.filter((event) => event.type === 'chat')
+  assert.equal(chats[0].tier, 'blue')
+  assert.equal(chats[0].seconds, 30)
+  assert.equal(chats[1].tier, undefined)
+  assert.equal(chats[1].seconds, undefined)
+  assert.equal(chats[2].tier, undefined)
+})
+
+test('colored danmaku keeps the tier price for ordering', async () => {
+  const events = []
+  const room = createLiveRoom({ openSession: async () => { throw new Error('unused') } })
+  room.subscribe((event) => events.push(event))
+  await room.chat(player, '贵的', 'red', 30, 100)
+  await room.chat(player, '免费', 'blue', 0, 0)
+  await room.chat(player, '乱价格', 'red', 30, -1)
+  await room.chat(player, '普通', 'plain', 0, 100)
+  const chats = events.filter((event) => event.type === 'chat')
+  assert.equal(chats[0].price, 100)
+  assert.equal(chats[1].price, 0)
+  assert.equal(chats[2].price, undefined)
+  assert.equal(chats[3].tier, undefined)
+  assert.equal(chats[3].price, undefined)
 })
 
 test('live controls are rejected while idle and forwarded while live', async () => {

@@ -13,8 +13,14 @@ export function api(base, tokenReader, fetchImpl = fetch) {
     return body
   }
   return {
+    recordings: () => request('/api/admin/recordings'),
+    showRecording: (id, shown) => request(`/api/admin/recordings/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ shown }) }),
+    setRecordingTitle: (id, title) => request(`/api/admin/recordings/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ title }) }),
+    deleteRecording: (id) => request(`/api/admin/recordings/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     getSchedule: () => request('/api/admin/schedule'),
     saveSchedule: (value) => request('/api/admin/schedule', { method: 'PUT', body: JSON.stringify(value) }),
+    getProducts: () => request('/api/admin/products'),
+    saveProducts: (value) => request('/api/admin/products', { method: 'PUT', body: JSON.stringify(value) }),
     getFunloom: () => request('/api/admin/funloom'),
     saveFunloom: (value) => request('/api/admin/funloom', { method: 'PUT', body: JSON.stringify(value) }),
     getGuhwoo: () => request('/api/admin/config'),
