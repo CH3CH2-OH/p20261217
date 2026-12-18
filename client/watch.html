@@ -10,24 +10,26 @@
     <main class="shell">
       <nav>
         <a href="/admin">管理后台</a>
-        <a href="/host">主播</a>
         <a href="/watch">观众</a>
       </nav>
       <h1>观众</h1>
-      <p id="gate" class="lead"></p>
-      <section id="studio" hidden>
-        <p id="player"></p>
+      <p id="gate" class="lead">未登录可以看公屏，登录后才能发言。</p>
+      <p id="login-error" class="error"></p>
+      <button id="login" type="button">Funloom 登录</button>
+      <section id="studio">
+        <p id="player" class="row" hidden><img id="avatar" class="avatar" alt="" hidden /><span id="name"></span></p>
         <div class="stage">
-          <video id="video" autoplay playsinline></video>
+          <video id="video" autoplay muted playsinline></video>
+          <button id="unmute" type="button" class="unmute" hidden>打开声音</button>
+          <ul id="screen" class="screen"></ul>
           <p id="caption" class="caption"></p>
         </div>
         <p id="status"></p>
         <form id="chat">
-          <label>评论 <input name="text" maxlength="200" /></label>
-          <button type="submit">发送</button>
+          <label>公屏 <input name="text" maxlength="200" placeholder="请先登录后再发言" disabled /></label>
+          <button type="submit" disabled>发送</button>
           <p id="error" class="error"></p>
         </form>
-        <ul class="log" id="log"></ul>
       </section>
     </main>
     <script type="module" src="/src/watch.ts"></script>

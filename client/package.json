@@ -7,7 +7,8 @@
     "build": "vite build"
   },
   "dependencies": {
-    "@funloom/sdk": "0.2.3"
+    "@funloom/sdk": "0.2.3",
+    "mpegts.js": "^1.8.0"
   },
   "devDependencies": {
     "typescript": "^5.6.3",

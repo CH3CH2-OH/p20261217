@@ -6,6 +6,8 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
+    "@funloom/sdk": "^0.2.3",
+    "node-media-server": "^4.4.6",
     "ws": "^8.18.3"
   }
 }

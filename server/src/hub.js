@@ -1,12 +1,12 @@
 import { WebSocketServer } from 'ws'
 
-export function attachHub(server, { room, allowedOrigins }) {
+export function attachHub(server, { room, allowedOrigins, viewer = () => null }) {
   const wss = new WebSocketServer({ noServer: true })
   const sockets = new Set()
   room.subscribe((event) => {
     const data = JSON.stringify(event)
     for (const socket of sockets) {
-      if (socket.readyState === 1 && socket.saidHello) socket.send(data)
+      if (socket.readyState === 1) socket.send(data)
     }
   })
   server.on('upgrade', (req, socket, head) => {
@@ -17,20 +17,27 @@ export function attachHub(server, { room, allowedOrigins }) {
       return
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      ws.saidHello = false
       sockets.add(ws)
       ws.on('close', () => sockets.delete(ws))
       ws.on('message', async (raw) => {
         let message
         try { message = JSON.parse(raw.toString()) } catch { return }
+        if (message.type === 'watch') {
+          ws.send(JSON.stringify({ type: 'live.state', ...room.getState() }))
+          return
+        }
         if (message.type === 'hello') {
-          ws.saidHello = true
-          ws.player = { playerId: message.playerId, nickname: message.nickname, avatarUrl: message.avatarUrl }
+          const player = viewer(message.chatToken)
+          if (!player) {
+            ws.send(JSON.stringify({ type: 'error', error: '请先完成登录' }))
+            return
+          }
+          ws.player = { playerId: player.id, nickname: player.nickname, avatarUrl: player.avatarUrl }
           ws.send(JSON.stringify({ type: 'live.state', ...room.getState() }))
           return
         }
         if (message.type === 'chat') {
-          if (!ws.saidHello) {
+          if (!ws.player) {
             ws.send(JSON.stringify({ type: 'error', error: '请先完成登录' }))
             return
           }

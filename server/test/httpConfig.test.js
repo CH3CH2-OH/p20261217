@@ -28,14 +28,20 @@ test('admin funloom routes require the token and then publish appId', async () =
     headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
     body: JSON.stringify({
       appId: 'app-1',
+      appSecret: 'fls_secretvalue',
       apiBaseUrl: 'http://neo.kurangames.cn',
       frontendBaseUrl: 'http://neo.kurangames.cn',
       hostOrigin: '',
     }),
   })
   assert.equal(saved.status, 200)
+  const adminBody = await saved.json()
+  assert.equal(adminBody.appSecretMask, '••••alue')
+  assert.equal('appSecret' in adminBody, false)
   const pub = await fetch(base + '/api/funloom')
-  assert.deepEqual(await pub.json(), { configured: true, appId: 'app-1', hostOrigin: '' })
+  const pubBody = await pub.json()
+  assert.deepEqual(pubBody, { configured: true, appId: 'app-1', hostOrigin: '' })
+  assert.equal(JSON.stringify(pubBody).includes('fls_secretvalue'), false)
 })
 
 test('guhwoo admin response never contains the full key', async () => {
@@ -50,6 +56,7 @@ test('guhwoo admin response never contains the full key', async () => {
       voice: '声音',
       persona: '人设',
       aspectRatio: 'auto',
+      ingestHost: '203.0.113.10',
     }),
   })
   const body = await saved.json()
@@ -59,4 +66,5 @@ test('guhwoo admin response never contains the full key', async () => {
   assert.equal(pub.configured, true)
   assert.equal(pub.language, 'zh')
   assert.equal(pub.brain, 'hosted')
+  assert.equal(JSON.stringify(pub).includes('rtmp://'), false)
 })

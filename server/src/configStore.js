@@ -1,5 +1,10 @@
+import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { readJson, writeJsonAtomic } from './atomicJson.js'
+
+export function buildRtmpUrl(ingestHost, streamKey, port = Number(process.env.RTMP_PORT || 1935)) {
+  return `rtmp://${ingestHost}:${port}/live/${streamKey}`
+}
 
 export function maskApiKey(apiKey) {
   if (!apiKey) return null
@@ -31,6 +36,70 @@ function httpsUrl(value) {
   }
 }
 
+function portNumber(value, fallback) {
+  const port = Number(value)
+  if (Number.isInteger(port) && port >= 1 && port <= 65535) return port
+  return fallback
+}
+
+function validIngestHost(value) {
+  return /^[a-zA-Z0-9.-]{1,253}$/.test(value) && !value.startsWith('.') && !value.endsWith('.') && !value.includes('..')
+}
+
+function optionalSeconds(value, name) {
+  if (value == null || value === '') return null
+  const number = typeof value === 'number' ? value : Number(String(value).trim())
+  if (!Number.isInteger(number) || number < 1 || number > 86400) throw new Error(name)
+  return number
+}
+
+function normalizeScenes(input) {
+  if (input == null || input === '') return []
+  if (!Array.isArray(input) || input.length > 19) throw new Error('scenes')
+  const ids = new Set()
+  return input.map((item) => {
+    const id = text(item?.id)
+    const image = text(item?.image)
+    const description = text(item?.description)
+    if (!/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(id) || id === 'character' || ids.has(id)) throw new Error('scenes')
+    ids.add(id)
+    if (!httpsUrl(image)) throw new Error('scenes')
+    if (codePoints(description) < 1 || codePoints(description) > 120) throw new Error('scenes')
+    return { id, image, description }
+  })
+}
+
+function normalizeRtmpUrls(input) {
+  if (input == null || input === '') return []
+  if (!Array.isArray(input) || input.length > 4) throw new Error('extraRtmpUrls')
+  return input.map((item) => {
+    const value = text(item)
+    let url
+    try { url = new URL(value) } catch { throw new Error('extraRtmpUrls') }
+    if ((url.protocol !== 'rtmp:' && url.protocol !== 'rtmps:') || !validIngestHost(url.hostname)) throw new Error('extraRtmpUrls')
+    return value
+  })
+}
+
+function normalizeIdle(value) {
+  const raw = text(value)
+  if (!raw) return { idlePrompt: '', idleActions: [] }
+  const lines = raw.split(/\n/).map((line) => line.trim()).filter(Boolean)
+  const weighted = lines.some((line) => line.includes('|')) || lines.length > 1
+  if (!weighted) {
+    if (codePoints(raw) > 500) throw new Error('idlePrompt')
+    return { idlePrompt: raw, idleActions: [] }
+  }
+  const actions = lines.map((line) => {
+    const parts = line.split('|')
+    const prompt = parts[0].trim()
+    const weight = parts[1] == null || parts[1].trim() === '' ? 1 : Number(parts[1].trim())
+    if (!prompt || codePoints(prompt) > 500 || !Number.isInteger(weight) || weight < 1 || weight > 100) throw new Error('idlePrompt')
+    return { prompt, weight }
+  })
+  return { idlePrompt: '', idleActions: actions }
+}
+
 function originOnly(value) {
   try {
     const url = new URL(value)
@@ -43,8 +112,15 @@ function originOnly(value) {
 export function createConfigStore({ dataDir, projectRoot }) {
   const funloomFile = path.join(dataDir, 'funloom.json')
   const guhwooFile = path.join(dataDir, 'guhwoo.json')
-  const emptyFunloom = { appId: '', apiBaseUrl: '', frontendBaseUrl: '', hostOrigin: '' }
-  const emptyGuhwoo = { apiKey: '', image: '', description: '', voice: '', persona: '', aspectRatio: 'auto' }
+  const scheduleFile = path.join(dataDir, 'schedule.json')
+  const emptySchedule = { enabled: false, startTime: '09:00', endTime: '22:00' }
+  const emptyFunloom = { appId: '', apiBaseUrl: '', frontendBaseUrl: '', hostOrigin: '', appSecret: '' }
+  const emptyGuhwoo = {
+    apiKey: '', image: '', description: '', voice: '', persona: '', aspectRatio: 'auto',
+    ingestHost: '', ingestPort: 1935, streamKey: '',
+    brain: 'hosted', language: 'zh', maxDurationSeconds: null, idleTimeoutSeconds: null,
+    idlePrompt: '', idleActions: [], voiceSource: 'platform', startImage: '', scenes: [], extraRtmpUrls: [],
+  }
 
   function loadFunloom() {
     return { ...emptyFunloom, ...readJson(funloomFile, {}) }
@@ -53,14 +129,16 @@ export function createConfigStore({ dataDir, projectRoot }) {
     return { ...emptyGuhwoo, ...readJson(guhwooFile, {}) }
   }
   function funloomReady(value) {
-    return Boolean(value.appId && httpUrl(value.apiBaseUrl) && httpUrl(value.frontendBaseUrl))
+    return Boolean(value.appId && value.appSecret && httpUrl(value.apiBaseUrl) && httpUrl(value.frontendBaseUrl))
   }
   function guhwooReady(value) {
-    return Boolean(value.apiKey && httpsUrl(value.image) && value.description && value.voice && value.persona)
+    const personaOk = value.brain === 'none' || value.persona
+    return Boolean(value.apiKey && httpsUrl(value.image) && value.description && value.voice && personaOk && validIngestHost(value.ingestHost) && value.streamKey)
   }
 
   return {
     loadGuhwoo,
+    loadFunloom,
     publicFunloom() {
       const value = loadFunloom()
       if (!funloomReady(value)) return { configured: false, appId: null, hostOrigin: null }
@@ -68,16 +146,26 @@ export function createConfigStore({ dataDir, projectRoot }) {
     },
     adminFunloom() {
       const value = loadFunloom()
-      return { ...value, configured: funloomReady(value) }
+      return {
+        configured: funloomReady(value),
+        appId: value.appId,
+        apiBaseUrl: value.apiBaseUrl,
+        frontendBaseUrl: value.frontendBaseUrl,
+        hostOrigin: value.hostOrigin,
+        appSecretMask: maskApiKey(value.appSecret),
+      }
     },
     saveFunloom(input) {
+      const existing = loadFunloom()
       const value = {
         appId: text(input?.appId),
         apiBaseUrl: text(input?.apiBaseUrl),
         frontendBaseUrl: text(input?.frontendBaseUrl),
         hostOrigin: text(input?.hostOrigin),
+        appSecret: text(input?.appSecret) || existing.appSecret,
       }
       if (!value.appId || codePoints(value.appId) > 128) throw new Error('appId')
+      if (!value.appSecret || codePoints(value.appSecret) > 512) throw new Error('appSecret')
       if (!httpUrl(value.apiBaseUrl)) throw new Error('apiBaseUrl')
       if (!httpUrl(value.frontendBaseUrl)) throw new Error('frontendBaseUrl')
       if (value.hostOrigin && !originOnly(value.hostOrigin)) throw new Error('hostOrigin')
@@ -99,16 +187,39 @@ export function createConfigStore({ dataDir, projectRoot }) {
         voice: configured ? value.voice : null,
         persona: configured ? value.persona : null,
         aspectRatio: configured ? value.aspectRatio : null,
-        language: 'zh',
-        brain: 'hosted',
+        language: configured ? value.language : null,
+        brain: configured ? value.brain : null,
+        maxDurationSeconds: configured ? value.maxDurationSeconds : null,
+        idleTimeoutSeconds: configured ? value.idleTimeoutSeconds : null,
+        idlePrompt: configured ? value.idlePrompt : null,
+        idleActions: configured ? value.idleActions : [],
+        voiceSource: configured ? value.voiceSource : null,
+        startImage: configured ? value.startImage : null,
+        scenes: configured ? value.scenes : [],
       }
     },
     adminGuhwoo() {
-      return { ...this.publicGuhwoo(), apiKeyMask: maskApiKey(loadGuhwoo().apiKey) }
+      const value = loadGuhwoo()
+      const configured = guhwooReady(value)
+      return {
+        ...this.publicGuhwoo(),
+        apiKeyMask: maskApiKey(value.apiKey),
+        ingestHost: value.ingestHost || '',
+        ingestPort: value.ingestPort || 1935,
+        rtmpUrl: configured ? buildRtmpUrl(value.ingestHost, value.streamKey, value.ingestPort || 1935) : null,
+        extraRtmpUrls: value.extraRtmpUrls || [],
+      }
     },
     saveGuhwoo(input) {
       const existing = loadGuhwoo()
       const aspectRatio = text(input?.aspectRatio) || 'auto'
+      const brain = text(input?.brain) || 'hosted'
+      const language = text(input?.language) || 'zh'
+      const scenes = normalizeScenes(input?.scenes)
+      const startImage = text(input?.startImage)
+      const extraRtmpUrls = normalizeRtmpUrls(input?.extraRtmpUrls)
+      const idle = normalizeIdle(input?.idlePrompt)
+      const voiceSource = text(input?.voiceSource) || 'platform'
       const value = {
         apiKey: text(input?.apiKey) || existing.apiKey,
         image: text(input?.image),
@@ -116,15 +227,50 @@ export function createConfigStore({ dataDir, projectRoot }) {
         voice: text(input?.voice),
         persona: text(input?.persona),
         aspectRatio,
+        brain,
+        language,
+        maxDurationSeconds: optionalSeconds(input?.maxDurationSeconds, 'maxDurationSeconds'),
+        idleTimeoutSeconds: optionalSeconds(input?.idleTimeoutSeconds, 'idleTimeoutSeconds'),
+        idlePrompt: idle.idlePrompt,
+        idleActions: idle.idleActions,
+        voiceSource,
+        startImage,
+        scenes,
+        extraRtmpUrls,
+        ingestHost: text(input?.ingestHost),
+        ingestPort: portNumber(input?.ingestPort, existing.ingestPort || 1935),
+        streamKey: existing.streamKey || randomBytes(9).toString('hex'),
       }
       if (!value.apiKey) throw new Error('apiKey')
+      if (!validIngestHost(value.ingestHost)) throw new Error('ingestHost')
       if (!httpsUrl(value.image)) throw new Error('image')
       if (codePoints(value.description) < 1 || codePoints(value.description) > 300) throw new Error('description')
       if (codePoints(value.voice) < 1 || codePoints(value.voice) > 200) throw new Error('voice')
-      if (codePoints(value.persona) < 1 || codePoints(value.persona) > 500) throw new Error('persona')
+      if (!['hosted', 'none'].includes(value.brain)) throw new Error('brain')
+      if (value.brain !== 'none' && (codePoints(value.persona) < 1 || codePoints(value.persona) > 500)) throw new Error('persona')
+      if (codePoints(value.persona) > 500) throw new Error('persona')
+      if (!['zh', 'en', 'yue'].includes(value.language)) throw new Error('language')
       if (!['auto', '9:16', '16:9'].includes(value.aspectRatio)) throw new Error('aspectRatio')
+      if (!['platform', 'client'].includes(value.voiceSource)) throw new Error('voiceSource')
+      if (value.startImage && value.startImage !== 'character' && !value.scenes.some((scene) => scene.id === value.startImage)) throw new Error('startImage')
       writeJsonAtomic(guhwooFile, value)
       return this.adminGuhwoo()
+    },
+    loadSchedule() {
+      const value = { ...emptySchedule, ...readJson(scheduleFile, {}) }
+      const startTime = /^([01]\d|2[0-3]):([0-5]\d)$/.test(value.startTime) ? value.startTime : emptySchedule.startTime
+      const endTime = /^([01]\d|2[0-3]):([0-5]\d)$/.test(value.endTime) ? value.endTime : emptySchedule.endTime
+      return { enabled: value.enabled === true, startTime, endTime }
+    },
+    saveSchedule(input) {
+      const startTime = text(input?.startTime)
+      const endTime = text(input?.endTime)
+      if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(startTime)) throw new Error('开播时间不正确')
+      if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(endTime)) throw new Error('关播时间不正确')
+      if (startTime === endTime) throw new Error('开播时间和关播时间不能相同')
+      const value = { enabled: input?.enabled === true, startTime, endTime }
+      writeJsonAtomic(scheduleFile, value)
+      return value
     },
   }
 }
