@@ -131,6 +131,7 @@ function originOnly(value) {
 export function createConfigStore({ dataDir, projectRoot }) {
   const funloomFile = path.join(dataDir, 'funloom.json')
   const guhwooFile = path.join(dataDir, 'guhwoo.json')
+  const rolesFile = path.join(dataDir, 'roles.json')
   const scheduleFile = path.join(dataDir, 'schedule.json')
   const broadcastFile = path.join(dataDir, 'broadcasts.json')
   const emptySchedule = { enabled: false, startTime: '09:00', endTime: '22:00', replayUrl: '', saveVideo: false, slots: [], virtualOnline: 0 }
@@ -146,8 +147,190 @@ export function createConfigStore({ dataDir, projectRoot }) {
   function loadFunloom() {
     return { ...emptyFunloom, ...readJson(funloomFile, {}) }
   }
-  function loadGuhwoo() {
+  function loadAccount() {
     return { ...emptyGuhwoo, ...readJson(guhwooFile, {}) }
+  }
+  function readCatalog() {
+    const raw = readJson(rolesFile, { activeId: null, roles: [] })
+    if (!raw || !Array.isArray(raw.roles)) return { activeId: null, roles: [] }
+    return { activeId: typeof raw.activeId === 'string' ? raw.activeId : null, roles: raw.roles }
+  }
+  function characterOf(role) {
+    return {
+      hostName: role.hostName || '',
+      image: role.image || '',
+      description: role.description || '',
+      voice: role.voice || '',
+      persona: role.persona || '',
+      aspectRatio: role.aspectRatio || 'auto',
+      brain: role.brain || 'hosted',
+      language: role.language || 'zh',
+      maxDurationSeconds: role.maxDurationSeconds ?? null,
+      idleTimeoutSeconds: role.idleTimeoutSeconds ?? null,
+      idlePrompt: role.idlePrompt || '',
+      idleActions: role.idleActions || [],
+      voiceSource: role.voiceSource || 'platform',
+      startImage: role.startImage || '',
+      scenes: role.scenes || [],
+    }
+  }
+  function blankCharacter() {
+    return characterOf({})
+  }
+  function loadGuhwoo() {
+    const account = loadAccount()
+    const active = readCatalog().roles.find((role) => role.id === readCatalog().activeId)
+    if (!active) return account
+    return { ...account, ...characterOf(active) }
+  }
+  function writeCatalog(catalog) {
+    writeJsonAtomic(rolesFile, catalog)
+  }
+  function coverUrl(value) {
+    if (httpsUrl(value)) return value
+    if (typeof value === 'string' && value.startsWith('data:image/')) return value
+    return ''
+  }
+  function emptyProfile() {
+    return { gender: '', roomTitle: '', personaLook: '', openingVoice: '', boundary: '', autoSwitch: true, replays: [], faces: [] }
+  }
+  function clipText(value, max, name) {
+    const result = text(value)
+    if (codePoints(result) > max) throw new Error(name)
+    return result
+  }
+  function normalizeReplays(input) {
+    if (!Array.isArray(input) || input.length > 8) throw new Error('replays')
+    return input.map((item) => {
+      const title = text(item?.title)
+      const seconds = Number(item?.seconds)
+      if (!title || codePoints(title) > 32 || !Number.isInteger(seconds) || seconds < 0 || seconds > 86400) throw new Error('replays')
+      return { title, seconds }
+    })
+  }
+  function normalizeFaces(input) {
+    if (!Array.isArray(input) || input.length > 12) throw new Error('faces')
+    let openingUsed = false
+    return input.map((item) => {
+      const name = text(item?.name)
+      const image = text(item?.image)
+      const condition = text(item?.condition)
+      const maxRounds = text(item?.maxRounds) || '不限'
+      if (!name || codePoints(name) > 16 || codePoints(condition) > 80 || codePoints(maxRounds) > 8) throw new Error('faces')
+      if (image && !coverUrl(image)) throw new Error('faces')
+      const opening = item?.opening === true && !openingUsed
+      if (opening) openingUsed = true
+      const targets = Array.isArray(item?.targets) ? item.targets.map((target) => text(target)).filter(Boolean).slice(0, 8) : []
+      return { name, image, opening, targets, condition, maxRounds }
+    })
+  }
+  function profileOf(role) {
+    return {
+      gender: role?.gender === '男' || role?.gender === '女' ? role.gender : '',
+      roomTitle: text(role?.roomTitle),
+      personaLook: text(role?.personaLook),
+      openingVoice: text(role?.openingVoice),
+      boundary: text(role?.boundary),
+      autoSwitch: role?.autoSwitch !== false,
+      replays: Array.isArray(role?.replays) ? role.replays : [],
+      faces: Array.isArray(role?.faces) ? role.faces : [],
+    }
+  }
+  function applyProfile(existing, input) {
+    const gender = input?.gender === undefined ? (existing.gender || '') : text(input.gender)
+    if (gender && gender !== '男' && gender !== '女') throw new Error('gender')
+    return {
+      gender,
+      roomTitle: input?.roomTitle === undefined ? (existing.roomTitle || '') : clipText(input.roomTitle, 32, 'roomTitle'),
+      personaLook: input?.personaLook === undefined ? (existing.personaLook || '') : clipText(input.personaLook, 500, 'personaLook'),
+      openingVoice: input?.openingVoice === undefined ? (existing.openingVoice || '') : clipText(input.openingVoice, 200, 'openingVoice'),
+      boundary: input?.boundary === undefined ? (existing.boundary || '') : clipText(input.boundary, 300, 'boundary'),
+      autoSwitch: input?.autoSwitch === undefined ? existing.autoSwitch !== false : input.autoSwitch === true,
+      replays: input?.replays === undefined ? (existing.replays || []) : normalizeReplays(input.replays),
+      faces: input?.faces === undefined ? (existing.faces || []) : normalizeFaces(input.faces),
+    }
+  }
+  function roleCard(role, activeId) {
+    const image = coverUrl(role.image)
+    return {
+      id: role.id,
+      name: role.hostName || '未命名',
+      image,
+      published: role.published === true,
+      active: role.id === activeId,
+    }
+  }
+  function presentRoles(catalog) {
+    return { roles: catalog.roles.map((role) => roleCard(role, catalog.activeId)) }
+  }
+  function copyName(name) {
+    const suffix = ' 副本'
+    const room = 32 - [...suffix].length
+    return `${[...(name || '未命名')].slice(0, room).join('')}${suffix}`
+  }
+  function roleFromAccount(account) {
+    return {
+      id: randomBytes(6).toString('hex'),
+      ...characterOf(account),
+      ...emptyProfile(),
+      personaLook: account.persona || account.description || '',
+      openingVoice: account.voice || '',
+      published: guhwooReady(account),
+    }
+  }
+  function ensureCatalog() {
+    const catalog = readCatalog()
+    if (catalog.roles.length > 0) return catalog
+    const account = loadAccount()
+    if (!account.hostName && !account.image && !account.description) return catalog
+    const role = roleFromAccount(account)
+    const created = { activeId: role.id, roles: [role] }
+    writeCatalog(created)
+    return created
+  }
+  function syncActiveAccount(catalog) {
+    const account = loadAccount()
+    const active = catalog.roles.find((role) => role.id === catalog.activeId)
+    writeJsonAtomic(guhwooFile, { ...account, ...(active ? characterOf(active) : blankCharacter()) })
+  }
+  function applyCharacter(existing, input, published) {
+    const aspectRatio = text(input?.aspectRatio) || existing.aspectRatio || 'auto'
+    const brain = text(input?.brain) || existing.brain || 'hosted'
+    const language = text(input?.language) || existing.language || 'zh'
+    const voiceSource = text(input?.voiceSource) || existing.voiceSource || 'platform'
+    const scenes = input?.scenes === undefined ? (existing.scenes || []) : normalizeScenes(input.scenes)
+    const startImage = input?.startImage === undefined ? (existing.startImage || '') : text(input.startImage)
+    const idle = input?.idlePrompt === undefined
+      ? { idlePrompt: existing.idlePrompt || '', idleActions: existing.idleActions || [] }
+      : normalizeIdle(input.idlePrompt)
+    const value = {
+      hostName: input?.hostName === undefined ? (existing.hostName || '') : text(input.hostName),
+      image: input?.image === undefined ? (existing.image || '') : text(input.image),
+      description: input?.description === undefined ? (existing.description || '') : text(input.description),
+      voice: input?.voice === undefined ? (existing.voice || '') : text(input.voice),
+      persona: input?.persona === undefined ? (existing.persona || '') : text(input.persona),
+      aspectRatio,
+      brain,
+      language,
+      voiceSource,
+      scenes,
+      startImage,
+      maxDurationSeconds: input?.maxDurationSeconds === undefined ? (existing.maxDurationSeconds ?? null) : optionalSeconds(input.maxDurationSeconds, 'maxDurationSeconds'),
+      idleTimeoutSeconds: input?.idleTimeoutSeconds === undefined ? (existing.idleTimeoutSeconds ?? null) : optionalSeconds(input.idleTimeoutSeconds, 'idleTimeoutSeconds'),
+      idlePrompt: idle.idlePrompt,
+      idleActions: idle.idleActions,
+    }
+    if (codePoints(value.hostName) > 32) throw new Error('hostName')
+    if (value.image && !coverUrl(value.image)) throw new Error('image')
+    if (codePoints(value.description) > 300) throw new Error('description')
+    if (codePoints(value.voice) > 200) throw new Error('voice')
+    if (codePoints(value.persona) > 500) throw new Error('persona')
+    if (!['hosted', 'none'].includes(value.brain)) throw new Error('brain')
+    if (!['zh', 'en', 'yue'].includes(value.language)) throw new Error('language')
+    if (!['auto', '9:16', '16:9'].includes(value.aspectRatio)) throw new Error('aspectRatio')
+    if (!['platform', 'client'].includes(value.voiceSource)) throw new Error('voiceSource')
+    if (value.startImage && value.startImage !== 'character' && !value.scenes.some((scene) => scene.id === value.startImage)) throw new Error('startImage')
+    return value
   }
   function funloomReady(value) {
     return Boolean(value.appId && value.appSecret && httpUrl(value.apiBaseUrl) && httpUrl(value.frontendBaseUrl))
@@ -278,7 +461,101 @@ export function createConfigStore({ dataDir, projectRoot }) {
       if (!['platform', 'client'].includes(value.voiceSource)) throw new Error('voiceSource')
       if (value.startImage && value.startImage !== 'character' && !value.scenes.some((scene) => scene.id === value.startImage)) throw new Error('startImage')
       writeJsonAtomic(guhwooFile, value)
+      const catalog = readCatalog()
+      const index = catalog.roles.findIndex((role) => role.id === catalog.activeId)
+      if (index >= 0) {
+        catalog.roles[index] = { ...catalog.roles[index], ...characterOf(value) }
+        writeCatalog(catalog)
+      }
       return this.adminGuhwoo()
+    },
+    listRoles() {
+      return presentRoles(ensureCatalog())
+    },
+    createRole() {
+      const catalog = ensureCatalog()
+      catalog.roles.push({
+        id: randomBytes(6).toString('hex'),
+        ...blankCharacter(),
+        ...emptyProfile(),
+        hostName: '新角色',
+        published: false,
+      })
+      writeCatalog(catalog)
+      return presentRoles(catalog)
+    },
+    copyRole(id) {
+      const catalog = ensureCatalog()
+      const source = catalog.roles.find((role) => role.id === id)
+      if (!source) throw new Error('role')
+      catalog.roles.push({
+        ...source,
+        id: randomBytes(6).toString('hex'),
+        hostName: copyName(source.hostName),
+        published: false,
+      })
+      writeCatalog(catalog)
+      return presentRoles(catalog)
+    },
+    deleteRole(id) {
+      const catalog = ensureCatalog()
+      if (!catalog.roles.some((role) => role.id === id)) throw new Error('role')
+      catalog.roles = catalog.roles.filter((role) => role.id !== id)
+      if (catalog.activeId === id) catalog.activeId = null
+      writeCatalog(catalog)
+      if (catalog.activeId) syncActiveAccount(catalog)
+      else writeJsonAtomic(guhwooFile, { ...loadAccount(), ...blankCharacter() })
+      return presentRoles(catalog)
+    },
+    roleDetail(id) {
+      const catalog = ensureCatalog()
+      const role = catalog.roles.find((item) => item.id === id)
+      if (!role) throw new Error('role')
+      const account = loadAccount()
+      const readyHost = validIngestHost(account.ingestHost) && account.streamKey
+      return {
+        id: role.id,
+        published: role.published === true,
+        active: role.id === catalog.activeId,
+        ...characterOf(role),
+        ...profileOf(role),
+        apiKeyMask: maskApiKey(account.apiKey),
+        ingestHost: account.ingestHost || '',
+        ingestPort: account.ingestPort || 1935,
+        extraRtmpUrls: account.extraRtmpUrls || [],
+        rtmpUrl: readyHost ? buildRtmpUrl(account.ingestHost, account.streamKey, account.ingestPort || 1935) : null,
+      }
+    },
+    saveRole(id, input) {
+      const catalog = ensureCatalog()
+      const index = catalog.roles.findIndex((role) => role.id === id)
+      if (index < 0) throw new Error('role')
+      const published = input?.published === true
+      const active = input?.active === true
+      if (active && !published) throw new Error('published')
+      const character = applyCharacter(catalog.roles[index], input, published)
+      const profile = applyProfile(catalog.roles[index], input)
+      if (profile.personaLook) {
+        character.description = [...profile.personaLook].slice(0, 300).join('')
+        character.persona = [...profile.personaLook].slice(0, 500).join('')
+      }
+      if (profile.openingVoice) character.voice = [...profile.openingVoice].slice(0, 200).join('')
+      const account = loadAccount()
+      if (text(input?.apiKey)) account.apiKey = text(input.apiKey)
+      if (input && Object.prototype.hasOwnProperty.call(input, 'ingestHost')) {
+        account.ingestHost = text(input.ingestHost)
+        if (!validIngestHost(account.ingestHost)) throw new Error('ingestHost')
+      }
+      if (input && Object.prototype.hasOwnProperty.call(input, 'extraRtmpUrls')) account.extraRtmpUrls = normalizeRtmpUrls(input.extraRtmpUrls)
+      if (!account.streamKey) account.streamKey = randomBytes(9).toString('hex')
+      catalog.roles[index] = { ...catalog.roles[index], ...character, ...profile, published }
+      if (active) catalog.activeId = id
+      else if (catalog.activeId === id) catalog.activeId = null
+      writeCatalog(catalog)
+      writeJsonAtomic(guhwooFile, account)
+      if (catalog.activeId) syncActiveAccount(catalog)
+      else writeJsonAtomic(guhwooFile, { ...loadAccount(), ...blankCharacter() })
+      return presentRoles(catalog)
     },
     loadSchedule() {
       const value = { ...emptySchedule, ...readJson(scheduleFile, {}) }

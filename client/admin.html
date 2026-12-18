@@ -18,10 +18,104 @@
       </label>
       <p id="error" class="error"></p>
       <div class="tabs" role="tablist">
+        <button type="button" id="tab-roles" role="tab" aria-selected="false" aria-controls="panel-roles">角色</button>
         <button type="button" id="tab-basic" role="tab" aria-selected="false" aria-controls="panel-basic">基础</button>
         <button type="button" id="tab-funloom" role="tab" aria-selected="true" aria-controls="panel-funloom">Funloom 配置</button>
         <button type="button" id="tab-guhwoo" role="tab" aria-selected="false" aria-controls="panel-guhwoo">Guhwoo 配置</button>
         <button type="button" id="tab-products" role="tab" aria-selected="false" aria-controls="panel-products">道具</button>
+      </div>
+      <div id="panel-roles" role="tabpanel" hidden>
+        <section class="role-board" id="role-overview">
+          <p class="role-kicker">Funloom / 官方运营</p>
+          <div class="role-head">
+            <h2>角色总览</h2>
+            <button type="button" id="new-role">+ 新建角色</button>
+          </div>
+          <p class="mask" id="roles-empty">还没有角色</p>
+          <div id="role-cards" class="role-cards"></div>
+        </section>
+        <section class="role-editor" id="role-editor" hidden>
+          <p class="role-kicker">Funloom / 官方运营</p>
+          <h2>角色卡编辑 · 角色编辑页签</h2>
+          <div class="role-editor-grid">
+            <div class="role-phone">
+              <div class="role-phone-top">
+                <span id="role-phone-title">直播间</span>
+                <span class="role-phone-viewers">128 人</span>
+              </div>
+              <div class="role-phone-stage" id="role-phone-stage">待上传封面</div>
+              <div class="role-phone-input">说点什么…</div>
+            </div>
+            <div>
+              <div class="role-editor-tabs" role="tablist">
+                <button type="button" id="role-tab-edit" role="tab" aria-selected="true">角色编辑</button>
+                <button type="button" id="role-tab-test" role="tab" aria-selected="false">直播测试</button>
+              </div>
+              <div id="role-edit-pane">
+                <section class="role-block">
+                  <h3>基础信息</h3>
+                  <div class="role-basic-row">
+                    <label>角色名 <input id="role-name" maxlength="32" /></label>
+                    <label>性别
+                      <select id="role-gender">
+                        <option value="">未填</option>
+                        <option value="男">男</option>
+                        <option value="女">女</option>
+                      </select>
+                    </label>
+                    <label>直播间标题 <input id="role-room-title" maxlength="32" placeholder="例如 午夜酒馆" /></label>
+                    <label class="role-image-url">形象图片 URL <input id="role-image" type="url" placeholder="https:// 图片地址，用作角色卡封面" /></label>
+                  </div>
+                </section>
+                <section class="role-block">
+                  <h3>人设与外貌</h3>
+                  <textarea id="role-look" maxlength="500" placeholder="温和而成熟的酒馆主人，白金长发。喜欢听故事讲故事。"></textarea>
+                </section>
+                <section class="role-block">
+                  <h3>开场白与音色</h3>
+                  <textarea id="role-opening" maxlength="200" placeholder="坐吧。今晚想聊些什么？ · 低沉，语速缓慢"></textarea>
+                </section>
+                <section class="role-block">
+                  <h3>内容边界</h3>
+                  <textarea id="role-boundary" maxlength="300" placeholder="可聊旅途与酒馆故事，遵守直播间内容规范。"></textarea>
+                </section>
+                <section class="role-block">
+                  <h3>关播回放</h3>
+                  <p class="role-help">上传视频，观众可在关播页预览。</p>
+                  <button type="button" id="role-add-replay">+ 上传视频</button>
+                  <input id="role-replay-file" type="file" accept="video/*" hidden />
+                  <p class="role-help" id="role-replay-empty">未上传时，关播页显示「暂无可预览回放」</p>
+                  <div id="role-replays" class="role-replays"></div>
+                </section>
+                <section class="role-block">
+                  <div class="role-block-head">
+                    <h3>差分图片</h3>
+                    <label class="role-check"><input id="role-auto-switch" type="checkbox" checked /> 根据对话自动切换</label>
+                  </div>
+                  <div id="role-faces"></div>
+                  <button type="button" id="role-add-face" class="role-dashed">+ 添加差分</button>
+                  <input id="role-face-file" type="file" accept="image/*" hidden />
+                </section>
+                <div class="role-save-row">
+                  <button type="button" id="role-save-draft">保存草稿</button>
+                  <button type="button" id="role-publish">发布角色卡</button>
+                </div>
+                <p class="role-help">进行中的场次继续使用当前版本，新配置下次开播生效。</p>
+              </div>
+              <div id="role-test-pane" hidden>
+                <section class="role-block">
+                  <h3>测试控制</h3>
+                  <p class="role-help">开始测试 / 停止测试 · 使用模版余额</p>
+                  <button type="button" id="role-test-toggle">开始测试</button>
+                </section>
+                <section class="role-block">
+                  <h3>模拟发送</h3>
+                  <textarea id="role-test-line" placeholder="今晚想听什么故事？"></textarea>
+                </section>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
       <div id="panel-basic" role="tabpanel" hidden>
       <form id="basic">
@@ -71,7 +165,13 @@
       <div id="panel-guhwoo" role="tabpanel" hidden>
       <form id="guhwoo">
         <h2>Guhwoo</h2>
-        <label>主播名称 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">显示在观众页左上角。这是主播的名字，不是观众登录后的昵称。32 字以内，留空则观众页显示「主播」。</span></span> <input name="hostName" maxlength="32" placeholder="例如 Aster" /></label>
+        <label>主播名称 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">显示在观众页左上角，也是角色卡上的名字。32 字以内，留空则观众页显示「主播」。</span></span> <input name="hostName" maxlength="32" placeholder="例如 Aster" /></label>
+        <label>发布 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">发布后，角色卡显示「已发布」。草稿可以先留着，开播不会用未发布的角色。</span></span>
+          <input name="published" type="checkbox" />
+        </label>
+        <label>当前在播 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">下一场直播使用这个角色。同一时间只有一个。角色卡会显示「当前在播」。直播进行中不能删除它。</span></span>
+          <input name="active" type="checkbox" />
+        </label>
         <p class="mask" id="key-mask"></p>
         <label>API 密钥 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">Guhwoo 的密钥。已保存时留空表示不修改。只放在服务器上。</span></span> <input name="apiKey" type="password" placeholder="已保存时留空表示不修改" /></label>
         <label>形象图片 URL <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">角色开场画面，必须是 https 图片。保存后由服务器上传给 Guhwoo。</span></span> <input name="image" required /></label>
@@ -117,7 +217,10 @@
         <label>开场画面 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">留空使用角色图。也可以填写上面某个场景编号。</span></span> <input name="startImage" placeholder="留空使用角色图，或填写场景编号" /></label>
         <label>额外推流地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">除本平台收流地址外，再推到别的平台。每行一个 rtmp:// 或 rtmps://，最多 4 个。</span></span> <textarea name="extraRtmpUrls" placeholder="每行一个 rtmp:// 或 rtmps:// 地址，最多 4 个"></textarea></label>
         <p class="mask" id="rtmp-url"></p>
-        <button type="submit">保存角色</button>
+        <div class="row">
+          <button type="submit">保存角色</button>
+          <button type="button" id="back-roles">返回角色总览</button>
+        </div>
       </form>
       <section class="card">
         <h2>开播</h2>

@@ -2,6 +2,18 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { api } from '../src/api.js'
 
+test('role copy uses the admin bearer token', async () => {
+  const calls = []
+  const client = api('http://localhost:3000', () => 'secret', async (url, options) => {
+    calls.push([url, options.method, options.headers.authorization])
+    return { ok: true, json: async () => ({ roles: [] }) }
+  })
+  await client.copyRole('role/1')
+  assert.equal(calls[0][0], 'http://localhost:3000/api/admin/roles/role%2F1/copy')
+  assert.equal(calls[0][1], 'POST')
+  assert.equal(calls[0][2], 'Bearer secret')
+})
+
 test('product save uses the admin bearer token', async () => {
   const calls = []
   const client = api('http://localhost:3000', () => 'secret', async (url, options) => {

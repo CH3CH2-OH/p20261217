@@ -237,7 +237,8 @@ const playerKey = 'live.funloom.player'
 const stateKey = 'live.funloom.state'
 const externalKey = 'live.funloom.externalUserId'
 
-let socket: WebSocket | null = null
+let socket: { readyState: number, send: (data: string) => 'sent' | 'queued', close: () => void } | null = null
+let queuedSend = false
 let stopPlayback: (() => void) | null = null
 let playingUrl = ''
 let live = false
@@ -1006,7 +1007,21 @@ function onRoomEvent(event: { type: string, say?: string, hostName?: string, rep
 
 function connect() {
   socket?.close()
-  socket = openRoomSocket(player, onRoomEvent)
+  queuedSend = false
+  socket = openRoomSocket(player, onRoomEvent, {
+    onStatus(status: string) {
+      if (status === 'open' && error.textContent === '连接已断开，正在重连') error.textContent = ''
+      if (status === 'open') queuedSend = false
+      if (status === 'reconnecting' && sending && !queuedSend) {
+        sending = false
+        outgoing = null
+        error.textContent = '连接已断开，正在重连'
+        syncSendLabel()
+      } else if (status === 'reconnecting' && (sending || queuedSend)) {
+        error.textContent = '连接已断开，正在重连'
+      }
+    },
+  })
 }
 
 function showGuest() {
@@ -1176,19 +1191,19 @@ function postChat(text: string) {
     error.textContent = '请先登录后再发言'
     return
   }
-  if (!socket || socket.readyState !== WebSocket.OPEN) return
   const danmaku = chosenDanmaku()
-  if (!selectedTierId) return
+  if (!selectedTierId || !socket) return
   sending = true
   outgoing = { text, danmaku }
   syncSendLabel()
-  error.textContent = ''
-  socket.send(JSON.stringify({
+  const delivery = socket.send(JSON.stringify({
     type: 'chat',
     text,
     itemId: selectedTierId,
     idempotencyKey: crypto.randomUUID(),
   }))
+  queuedSend = delivery === 'queued'
+  error.textContent = queuedSend ? '连接已断开，正在重连' : ''
 }
 
 function openChargeConfirm() {

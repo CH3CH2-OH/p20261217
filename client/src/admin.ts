@@ -1,6 +1,7 @@
 import { api } from './api.js'
 import { playPlatformStream } from './flvPlayer.js'
 import { diamondLabel } from './giftCopy.js'
+import { roleStatusText } from './roleStatus.js'
 
 const tokenInput = document.querySelector<HTMLInputElement>('#token')!
 const applyToken = document.querySelector<HTMLButtonElement>('#apply-token')!
@@ -9,16 +10,31 @@ const basicForm = document.querySelector<HTMLFormElement>('#basic')!
 const funloomForm = document.querySelector<HTMLFormElement>('#funloom')!
 const guhwooForm = document.querySelector<HTMLFormElement>('#guhwoo')!
 const scheduleState = document.querySelector<HTMLElement>('#schedule-state')!
+const tabRoles = document.querySelector<HTMLButtonElement>('#tab-roles')!
 const tabBasic = document.querySelector<HTMLButtonElement>('#tab-basic')!
 const tabFunloom = document.querySelector<HTMLButtonElement>('#tab-funloom')!
 const tabGuhwoo = document.querySelector<HTMLButtonElement>('#tab-guhwoo')!
 const tabProducts = document.querySelector<HTMLButtonElement>('#tab-products')!
+const panelRoles = document.querySelector<HTMLElement>('#panel-roles')!
 const panelBasic = document.querySelector<HTMLElement>('#panel-basic')!
 const panelFunloom = document.querySelector<HTMLElement>('#panel-funloom')!
 const panelGuhwoo = document.querySelector<HTMLElement>('#panel-guhwoo')!
 const panelProducts = document.querySelector<HTMLElement>('#panel-products')!
-const panels = { basic: panelBasic, funloom: panelFunloom, guhwoo: panelGuhwoo, products: panelProducts }
-const tabs = { basic: tabBasic, funloom: tabFunloom, guhwoo: tabGuhwoo, products: tabProducts }
+const panels = { roles: panelRoles, basic: panelBasic, funloom: panelFunloom, guhwoo: panelGuhwoo, products: panelProducts }
+const tabs = { roles: tabRoles, basic: tabBasic, funloom: tabFunloom, guhwoo: tabGuhwoo, products: tabProducts }
+const roleCards = document.querySelector<HTMLElement>('#role-cards')!
+const rolesEmpty = document.querySelector<HTMLElement>('#roles-empty')!
+const roleOverview = document.querySelector<HTMLElement>('#role-overview')!
+const roleEditor = document.querySelector<HTMLElement>('#role-editor')!
+const newRole = document.querySelector<HTMLButtonElement>('#new-role')!
+const backRoles = document.querySelector<HTMLButtonElement>('#back-roles')!
+let editingRoleId = ''
+let editorActive = false
+type RoleReplay = { title: string, seconds: number }
+type RoleFace = { name: string, image: string, opening: boolean, targets: string[], condition: string, maxRounds: string }
+let editorReplays: RoleReplay[] = []
+let editorFaces: RoleFace[] = []
+let faceFileIndex = -1
 const productRows = document.querySelector<HTMLElement>('#product-rows')!
 const productsEmpty = document.querySelector<HTMLElement>('#products-empty')!
 const productsError = document.querySelector<HTMLElement>('#products-error')!
@@ -29,6 +45,49 @@ function showConfig(name: keyof typeof panels) {
     panels[key].hidden = key !== name
     tabs[key].setAttribute('aria-selected', String(key === name))
   }
+}
+
+function renderRoles(roles: { id: string, name: string, image: string, published: boolean, active: boolean }[]) {
+  roleCards.replaceChildren()
+  rolesEmpty.hidden = roles.length > 0
+  for (const role of roles) {
+    const card = document.createElement('article')
+    card.className = 'role-card'
+    const cover = document.createElement('div')
+    cover.className = 'role-cover'
+    if (role.image) {
+      const img = document.createElement('img')
+      img.src = role.image
+      img.alt = role.name
+      cover.append(img)
+    } else {
+      cover.textContent = '待上传封面'
+    }
+    const name = document.createElement('h3')
+    name.textContent = role.name
+    const status = document.createElement('p')
+    status.textContent = roleStatusText(role)
+    const actions = document.createElement('div')
+    actions.className = 'role-actions'
+    for (const [action, label] of [['edit', '编辑'], ['copy', '复制'], ['delete', '删除']] as const) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.textContent = label
+      button.dataset.action = action
+      button.dataset.id = role.id
+      button.dataset.name = role.name
+      actions.append(button)
+    }
+    card.append(cover, name, status, actions)
+    roleCards.append(card)
+  }
+}
+
+async function loadRoles() {
+  const body = await client().getRoles()
+  const roles = body.roles || []
+  renderRoles(roles)
+  return roles
 }
 const savedVideos = document.querySelector<HTMLElement>('#saved-videos-list')!
 const savedVideosEmpty = document.querySelector<HTMLElement>('#saved-videos-empty')!
@@ -109,6 +168,11 @@ async function refreshSavedVideos() {
   renderSavedVideos(videos)
 }
 
+tabRoles.addEventListener('click', () => {
+  showConfig('roles')
+  showRoleOverview()
+  loadRoles().catch((reason) => showError(reason))
+})
 tabBasic.addEventListener('click', () => {
   showConfig('basic')
   refreshSavedVideos().catch(() => {})
@@ -258,12 +322,18 @@ async function load() {
     error.textContent = '请先填写管理口令，再点确定'
     return
   }
-  const [funloom, guhwoo, schedule, videos] = await Promise.all([
+  const [funloom, guhwoo, schedule, videos, roles] = await Promise.all([
     client().getFunloom(),
     client().getGuhwoo(),
     client().getSchedule(),
     client().recordings(),
+    client().getRoles(),
   ])
+  renderRoles(roles.roles || [])
+  const activeRole = (roles.roles || []).find((role: { active?: boolean }) => role.active)
+  editingRoleId = activeRole?.id || ''
+  ;(guhwooForm.elements.namedItem('published') as HTMLInputElement).checked = Boolean(activeRole?.published)
+  ;(guhwooForm.elements.namedItem('active') as HTMLInputElement).checked = Boolean(activeRole?.active)
   renderSavedVideos(videos.recordings || [])
   fill(basicForm, {
     startTime: schedule.startTime || '09:00',
@@ -405,34 +475,410 @@ funloomForm.addEventListener('submit', async (event) => {
   }
 })
 
+function rolePayload(data: FormData) {
+  return {
+    apiKey: String(data.get('apiKey') || ''),
+    hostName: String(data.get('hostName') || ''),
+    image: String(data.get('image') || ''),
+    description: String(data.get('description') || ''),
+    voice: String(data.get('voice') || ''),
+    voiceSource: String(data.get('voiceSource') || 'platform'),
+    persona: String(data.get('persona') || ''),
+    brain: String(data.get('brain') || 'hosted'),
+    language: String(data.get('language') || 'zh'),
+    aspectRatio: String(data.get('aspectRatio') || 'auto'),
+    ingestHost: String(data.get('ingestHost') || ''),
+    maxDurationSeconds: String(data.get('maxDurationSeconds') || ''),
+    idleTimeoutSeconds: String(data.get('idleTimeoutSeconds') || ''),
+    idlePrompt: String(data.get('idlePrompt') || ''),
+    startImage: String(data.get('startImage') || ''),
+    scenes: sceneLines(String(data.get('scenes') || '')),
+    extraRtmpUrls: String(data.get('extraRtmpUrls') || '').split(/\n/).map((line) => line.trim()).filter(Boolean),
+    published: (guhwooForm.elements.namedItem('published') as HTMLInputElement).checked,
+    active: (guhwooForm.elements.namedItem('active') as HTMLInputElement).checked,
+  }
+}
+
+function showRoleAccount(saved: { apiKeyMask?: string | null, rtmpUrl?: string | null }) {
+  ;(guhwooForm.apiKey as HTMLInputElement).value = ''
+  keyMask.textContent = saved.apiKeyMask ? `已保存密钥 ${saved.apiKeyMask}` : '尚未保存密钥'
+  rtmpUrl.textContent = saved.rtmpUrl ? `Guhwoo 推流地址 ${saved.rtmpUrl}` : '保存后生成推流地址'
+}
+
+function showRoleOverview() {
+  roleOverview.hidden = false
+  roleEditor.hidden = true
+}
+
+function showRoleEditor() {
+  showConfig('roles')
+  roleOverview.hidden = true
+  roleEditor.hidden = false
+}
+
+function clock(seconds: number) {
+  const safe = Number.isInteger(seconds) && seconds > 0 ? seconds : 0
+  return `${String(Math.floor(safe / 60)).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`
+}
+
+function roleNameInput() { return document.querySelector<HTMLInputElement>('#role-name')! }
+function roleGenderInput() { return document.querySelector<HTMLSelectElement>('#role-gender')! }
+function roleTitleInput() { return document.querySelector<HTMLInputElement>('#role-room-title')! }
+function roleImageInput() { return document.querySelector<HTMLInputElement>('#role-image')! }
+function roleLookInput() { return document.querySelector<HTMLTextAreaElement>('#role-look')! }
+function roleOpeningInput() { return document.querySelector<HTMLTextAreaElement>('#role-opening')! }
+function roleBoundaryInput() { return document.querySelector<HTMLTextAreaElement>('#role-boundary')! }
+
+function paintPhone() {
+  const title = roleTitleInput().value.trim() || roleNameInput().value.trim() || '直播间'
+  document.querySelector<HTMLElement>('#role-phone-title')!.textContent = title
+  const stage = document.querySelector<HTMLElement>('#role-phone-stage')!
+  const image = roleImageInput().value.trim()
+  stage.classList.toggle('has-image', Boolean(image))
+  stage.style.backgroundImage = image ? `url("${image.replace(/"/g, '')}")` : ''
+  stage.textContent = image ? '' : '待上传封面'
+}
+
+function renderReplays() {
+  const list = document.querySelector<HTMLElement>('#role-replays')!
+  const empty = document.querySelector<HTMLElement>('#role-replay-empty')!
+  list.replaceChildren()
+  empty.hidden = editorReplays.length > 0
+  editorReplays.forEach((replay, index) => {
+    const card = document.createElement('article')
+    card.className = 'replay-card'
+    const thumb = document.createElement('div')
+    thumb.className = 'replay-thumb'
+    thumb.textContent = '▶'
+    const title = document.createElement('strong')
+    title.textContent = replay.title
+    const time = document.createElement('span')
+    time.textContent = clock(replay.seconds)
+    const actions = document.createElement('div')
+    actions.className = 'role-mini'
+    for (const [action, label] of [['replace-replay', '替换'], ['delete-replay', '删除']] as const) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.textContent = label
+      button.dataset.action = action
+      button.dataset.index = String(index)
+      actions.append(button)
+    }
+    card.append(thumb, title, time, actions)
+    list.append(card)
+  })
+}
+
+function renderFaces() {
+  const list = document.querySelector<HTMLElement>('#role-faces')!
+  list.replaceChildren()
+  editorFaces.forEach((face, index) => {
+    const card = document.createElement('article')
+    card.className = 'face-card'
+    const thumb = document.createElement('div')
+    thumb.className = 'face-thumb'
+    thumb.textContent = `第${['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'][index] || index + 1}张`
+    if (face.image) {
+      thumb.style.backgroundImage = `url("${face.image.replace(/"/g, '')}")`
+      thumb.textContent = ''
+    }
+    const body = document.createElement('div')
+    const top = document.createElement('div')
+    top.className = 'face-top'
+    const opening = document.createElement('label')
+    const radio = document.createElement('input')
+    radio.type = 'radio'
+    radio.name = 'role-opening-face'
+    radio.checked = face.opening
+    radio.addEventListener('change', () => {
+      editorFaces = editorFaces.map((item, itemIndex) => ({ ...item, opening: itemIndex === index }))
+      renderFaces()
+      paintPhone()
+    })
+    opening.append(radio, document.createTextNode(' 开场'))
+    const name = document.createElement('input')
+    name.className = 'face-name'
+    name.maxLength = 16
+    name.value = face.name
+    name.placeholder = '差分名称'
+    name.addEventListener('input', () => { editorFaces[index].name = name.value })
+    name.addEventListener('blur', () => renderFaces())
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.className = 'linkish'
+    remove.textContent = '删除'
+    remove.addEventListener('click', () => {
+      editorFaces.splice(index, 1)
+      renderFaces()
+      paintPhone()
+    })
+    top.append(opening, name, remove)
+    const jump = document.createElement('p')
+    jump.className = 'role-help'
+    jump.textContent = '从这张脸直接播到'
+    const chips = document.createElement('div')
+    chips.className = 'face-chips'
+    editorFaces.forEach((other, otherIndex) => {
+      if (otherIndex === index || !other.name.trim()) return
+      const chip = document.createElement('button')
+      chip.type = 'button'
+      chip.textContent = other.name.trim()
+      chip.setAttribute('aria-pressed', String(face.targets.includes(other.name.trim())))
+      chip.addEventListener('click', () => {
+        const target = other.name.trim()
+        const has = editorFaces[index].targets.includes(target)
+        editorFaces[index].targets = has ? editorFaces[index].targets.filter((item) => item !== target) : [...editorFaces[index].targets, target]
+        renderFaces()
+      })
+      chips.append(chip)
+    })
+    const condition = document.createElement('input')
+    condition.value = face.condition
+    condition.placeholder = '留空时仅手动切换'
+    condition.addEventListener('input', () => { editorFaces[index].condition = condition.value })
+    const roundsLabel = document.createElement('label')
+    roundsLabel.textContent = '自动切换后最多停留几轮'
+    const rounds = document.createElement('select')
+    for (const option of ['不限', '1', '2', '3']) {
+      const item = document.createElement('option')
+      item.value = option
+      item.textContent = option
+      rounds.append(item)
+    }
+    rounds.value = ['不限', '1', '2', '3'].includes(face.maxRounds) ? face.maxRounds : '不限'
+    rounds.addEventListener('change', () => { editorFaces[index].maxRounds = rounds.value })
+    const changeImage = document.createElement('button')
+    changeImage.type = 'button'
+    changeImage.className = 'linkish'
+    changeImage.textContent = face.image ? '更换图片' : '上传图片'
+    changeImage.addEventListener('click', () => {
+      faceFileIndex = index
+      document.querySelector<HTMLInputElement>('#role-face-file')!.click()
+    })
+    roundsLabel.append(rounds)
+    body.append(top, jump, chips, condition, roundsLabel, changeImage)
+    card.append(thumb, body)
+    list.append(card)
+  })
+}
+
+function readVideoSeconds(file: File) {
+  return new Promise<number>((resolve) => {
+    const url = URL.createObjectURL(file)
+    const video = document.createElement('video')
+    video.preload = 'metadata'
+    video.onloadedmetadata = () => {
+      const seconds = Math.round(video.duration)
+      URL.revokeObjectURL(url)
+      resolve(Number.isFinite(seconds) ? Math.min(seconds, 86400) : 0)
+    }
+    video.onerror = () => {
+      URL.revokeObjectURL(url)
+      resolve(0)
+    }
+    video.src = url
+  })
+}
+
+function readFaceImage(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    if (file.size > 1500000) {
+      reject(new Error('图片需小于 1.5MB'))
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(new Error('图片读取失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
+async function openRole(id: string) {
+  const role = await client().getRole(id)
+  editingRoleId = role.id
+  editorActive = role.active === true
+  editorReplays = (role.replays || []).map((item: RoleReplay) => ({ title: item.title, seconds: item.seconds }))
+  editorFaces = (role.faces || []).map((item: RoleFace) => ({
+    name: item.name,
+    image: item.image || '',
+    opening: item.opening === true,
+    targets: item.targets || [],
+    condition: item.condition || '',
+    maxRounds: item.maxRounds || '不限',
+  }))
+  roleNameInput().value = role.hostName || ''
+  roleGenderInput().value = role.gender === '男' || role.gender === '女' ? role.gender : ''
+  roleTitleInput().value = role.roomTitle || ''
+  roleImageInput().value = role.image || ''
+  roleLookInput().value = role.personaLook || role.persona || role.description || ''
+  roleOpeningInput().value = role.openingVoice || ''
+  roleBoundaryInput().value = role.boundary || ''
+  ;(document.querySelector<HTMLInputElement>('#role-auto-switch')!).checked = role.autoSwitch !== false
+  renderReplays()
+  renderFaces()
+  paintPhone()
+  document.querySelector<HTMLButtonElement>('#role-tab-edit')!.setAttribute('aria-selected', 'true')
+  document.querySelector<HTMLButtonElement>('#role-tab-test')!.setAttribute('aria-selected', 'false')
+  document.querySelector<HTMLElement>('#role-edit-pane')!.hidden = false
+  document.querySelector<HTMLElement>('#role-test-pane')!.hidden = true
+  showRoleEditor()
+}
+
+async function saveRoleCard(published: boolean) {
+  if (!editingRoleId) return
+  await client().saveRole(editingRoleId, {
+    hostName: roleNameInput().value.trim() || '新角色',
+    image: roleImageInput().value.trim(),
+    gender: roleGenderInput().value,
+    roomTitle: roleTitleInput().value.trim(),
+    personaLook: roleLookInput().value.trim(),
+    openingVoice: roleOpeningInput().value.trim(),
+    boundary: roleBoundaryInput().value.trim(),
+    autoSwitch: document.querySelector<HTMLInputElement>('#role-auto-switch')!.checked,
+    replays: editorReplays,
+    faces: editorFaces.map((face) => ({ ...face, name: face.name.trim() || '差分' })),
+    published,
+    active: published && editorActive,
+  })
+  editorActive = published && editorActive
+  showNote(published ? '角色卡已发布' : '草稿已保存')
+  paintPhone()
+}
+
 guhwooForm.addEventListener('submit', async (event) => {
   event.preventDefault()
   localStorage.setItem('live.adminToken', tokenInput.value)
   const data = new FormData(guhwooForm)
   try {
-    const saved = await client().saveGuhwoo({
-      apiKey: String(data.get('apiKey') || ''),
-      hostName: String(data.get('hostName') || ''),
-      image: String(data.get('image') || ''),
-      description: String(data.get('description') || ''),
-      voice: String(data.get('voice') || ''),
-      voiceSource: String(data.get('voiceSource') || 'platform'),
-      persona: String(data.get('persona') || ''),
-      brain: String(data.get('brain') || 'hosted'),
-      language: String(data.get('language') || 'zh'),
-      aspectRatio: String(data.get('aspectRatio') || 'auto'),
-      ingestHost: String(data.get('ingestHost') || ''),
-      maxDurationSeconds: String(data.get('maxDurationSeconds') || ''),
-      idleTimeoutSeconds: String(data.get('idleTimeoutSeconds') || ''),
-      idlePrompt: String(data.get('idlePrompt') || ''),
-      startImage: String(data.get('startImage') || ''),
-      scenes: sceneLines(String(data.get('scenes') || '')),
-      extraRtmpUrls: String(data.get('extraRtmpUrls') || '').split(/\n/).map((line) => line.trim()).filter(Boolean),
-    })
-    ;(guhwooForm.apiKey as HTMLInputElement).value = ''
-    keyMask.textContent = saved.apiKeyMask ? `已保存密钥 ${saved.apiKeyMask}` : '尚未保存密钥'
-    rtmpUrl.textContent = saved.rtmpUrl ? `Guhwoo 推流地址 ${saved.rtmpUrl}` : '保存后生成推流地址'
+    const payload = rolePayload(data)
+    if (editingRoleId) {
+      await client().saveRole(editingRoleId, payload)
+      showRoleAccount(await client().getRole(editingRoleId))
+    } else {
+      showRoleAccount(await client().saveGuhwoo(payload))
+    }
+    const roles = await loadRoles()
+    if (!editingRoleId) {
+      const activeRole = roles.find((role: { id: string, active: boolean }) => role.active)
+      editingRoleId = activeRole?.id || ''
+    }
     error.textContent = '角色已保存'
+  } catch (reason) {
+    showError(reason)
+  }
+})
+
+for (const id of ['role-name', 'role-room-title', 'role-image']) {
+  document.querySelector(id.startsWith('role') ? `#${id}` : id)?.addEventListener('input', paintPhone)
+}
+document.querySelector('#role-tab-edit')!.addEventListener('click', () => {
+  document.querySelector('#role-tab-edit')!.setAttribute('aria-selected', 'true')
+  document.querySelector('#role-tab-test')!.setAttribute('aria-selected', 'false')
+  document.querySelector<HTMLElement>('#role-edit-pane')!.hidden = false
+  document.querySelector<HTMLElement>('#role-test-pane')!.hidden = true
+})
+document.querySelector('#role-tab-test')!.addEventListener('click', () => {
+  document.querySelector('#role-tab-edit')!.setAttribute('aria-selected', 'false')
+  document.querySelector('#role-tab-test')!.setAttribute('aria-selected', 'true')
+  document.querySelector<HTMLElement>('#role-edit-pane')!.hidden = true
+  document.querySelector<HTMLElement>('#role-test-pane')!.hidden = false
+})
+document.querySelector('#role-test-toggle')!.addEventListener('click', (event) => {
+  const button = event.currentTarget as HTMLButtonElement
+  const running = button.textContent === '停止测试'
+  button.textContent = running ? '开始测试' : '停止测试'
+  showNote(running ? '测试已停止' : '测试画面在左侧预览')
+})
+document.querySelector('#role-add-replay')!.addEventListener('click', () => {
+  faceFileIndex = -1
+  const input = document.querySelector<HTMLInputElement>('#role-replay-file')!
+  input.value = ''
+  input.click()
+})
+document.querySelector('#role-replays')!.addEventListener('click', (event) => {
+  const button = (event.target as HTMLElement).closest('button')
+  if (!button?.dataset.action) return
+  const index = Number(button.dataset.index)
+  if (button.dataset.action === 'delete-replay') {
+    editorReplays.splice(index, 1)
+    renderReplays()
+    return
+  }
+  faceFileIndex = index
+  const input = document.querySelector<HTMLInputElement>('#role-replay-file')!
+  input.value = ''
+  input.click()
+})
+document.querySelector('#role-replay-file')!.addEventListener('change', async (event) => {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  if (!file) return
+  try {
+    const seconds = await readVideoSeconds(file)
+    const title = file.name.replace(/\.[^.]+$/, '').slice(0, 32) || '回放'
+    if (faceFileIndex >= 0) editorReplays[faceFileIndex] = { title, seconds }
+    else editorReplays.push({ title, seconds })
+    faceFileIndex = -1
+    renderReplays()
+  } catch (reason) {
+    showError(reason)
+  }
+})
+document.querySelector('#role-add-face')!.addEventListener('click', () => {
+  editorFaces.push({ name: `差分${editorFaces.length + 1}`, image: '', opening: editorFaces.length === 0, targets: [], condition: '', maxRounds: '不限' })
+  renderFaces()
+  paintPhone()
+})
+document.querySelector('#role-face-file')!.addEventListener('change', async (event) => {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  if (!file || faceFileIndex < 0) return
+  try {
+    editorFaces[faceFileIndex].image = await readFaceImage(file)
+    renderFaces()
+    paintPhone()
+  } catch (reason) {
+    showError(reason)
+  }
+})
+document.querySelector('#role-save-draft')!.addEventListener('click', () => {
+  saveRoleCard(false).catch(showError)
+})
+document.querySelector('#role-publish')!.addEventListener('click', () => {
+  saveRoleCard(true).catch(showError)
+})
+
+newRole.addEventListener('click', async () => {
+  try {
+    const body = await client().createRole()
+    const created = (body.roles || [])[body.roles.length - 1]
+    renderRoles(body.roles || [])
+    if (created) await openRole(created.id)
+  } catch (reason) {
+    showError(reason)
+  }
+})
+
+backRoles.addEventListener('click', () => {
+  showConfig('roles')
+  loadRoles().catch((reason) => showError(reason))
+})
+
+roleCards.addEventListener('click', async (event) => {
+  const button = (event.target as HTMLElement).closest('button')
+  if (!button?.dataset.id || !button.dataset.action) return
+  try {
+    if (button.dataset.action === 'edit') {
+      await openRole(button.dataset.id)
+      return
+    }
+    if (button.dataset.action === 'copy') {
+      renderRoles((await client().copyRole(button.dataset.id)).roles || [])
+      showNote('角色已复制')
+      return
+    }
+    if (!window.confirm(`删除角色「${button.dataset.name || ''}」？`)) return
+    renderRoles((await client().deleteRole(button.dataset.id)).roles || [])
+    if (editingRoleId === button.dataset.id) editingRoleId = ''
+    showNote('角色已删除')
   } catch (reason) {
     showError(reason)
   }

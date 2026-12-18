@@ -218,6 +218,22 @@ export function createApp({ store, adminToken, allowedOrigins, room, voices, ass
         await onScheduleSaved?.()
         return send(res, 200, presentSchedule(store, scheduler))
       }
+      if (req.method === 'GET' && url.pathname === '/api/admin/roles') return send(res, 200, store.listRoles())
+      if (req.method === 'POST' && url.pathname === '/api/admin/roles') return send(res, 200, store.createRole())
+      const roleCopy = url.pathname.match(/^\/api\/admin\/roles\/([^/]+)\/copy$/)
+      if (req.method === 'POST' && roleCopy) return send(res, 200, store.copyRole(decodeURIComponent(roleCopy[1])))
+      const roleItem = url.pathname.match(/^\/api\/admin\/roles\/([^/]+)$/)
+      if (roleItem) {
+        const id = decodeURIComponent(roleItem[1])
+        if (req.method === 'GET') return send(res, 200, store.roleDetail(id))
+        if (req.method === 'PUT') return send(res, 200, store.saveRole(id, await readBody(req)))
+        if (req.method === 'DELETE') {
+          const live = room.getState()
+          const active = store.listRoles().roles.find((role) => role.id === id && role.active)
+          if (active && live.status !== 'idle') return send(res, 409, { error: '直播中不能删除当前角色' })
+          return send(res, 200, store.deleteRole(id))
+        }
+      }
       if (req.method === 'GET' && url.pathname === '/api/admin/config') return send(res, 200, store.adminGuhwoo())
       if (req.method === 'PUT' && url.pathname === '/api/admin/config') {
         return send(res, 200, store.saveGuhwoo(await readBody(req)))
