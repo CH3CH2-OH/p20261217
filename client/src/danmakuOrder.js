@@ -71,6 +71,13 @@ export function tierChoiceCopy({ tone, price }) {
   }
 }
 
+export function tierDurationCopy(seconds) {
+  if (!Number.isInteger(seconds) || seconds < 0) return '0 分钟'
+  const minutes = Math.round((seconds / 60) * 10) / 10
+  const text = Number.isInteger(minutes) ? String(minutes) : minutes.toFixed(1)
+  return `${text} 分钟`
+}
+
 export function danmakuProgress(seconds, sentAt, now) {
   if (!Number.isInteger(seconds) || seconds <= 0) return 1
   const elapsed = (now - sentAt) / 1000

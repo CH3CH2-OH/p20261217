@@ -618,3 +618,12 @@ test('role editor lets stay rounds be typed as a number', () => {
   assert.match(render, /placeholder = '不限'|placeholder = \"不限\"/)
   assert.equal(render.includes("['不限', '1', '2', '3']"), false)
 })
+
+test('watch tier cards show danmaku duration in minutes', () => {
+  const watch = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const roleTest = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  assert.match(watch, /tierDurationCopy/)
+  assert.match(watch, /duration\.textContent = tierDurationCopy\(item\.seconds\)/)
+  assert.equal(watch.includes('} 秒`'), false)
+  assert.match(roleTest, /\$\{Number\.isInteger\(item\.seconds\) \? item\.seconds : 0\} 秒/)
+})

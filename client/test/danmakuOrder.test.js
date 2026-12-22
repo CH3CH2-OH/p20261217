@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { danmakuDetailBox, danmakuDetailCopy, danmakuEntry, danmakuFlyPoint, danmakuPrice, danmakuProgress, danmakuRemain, danmakuSlot, mineCardCopy, mineStillVisible, tierChoiceCopy } from '../src/danmakuOrder.js'
+import { danmakuDetailBox, danmakuDetailCopy, danmakuEntry, danmakuFlyPoint, danmakuPrice, danmakuProgress, danmakuRemain, danmakuSlot, mineCardCopy, mineStillVisible, tierChoiceCopy, tierDurationCopy } from '../src/danmakuOrder.js'
 
 test('places a higher price to the left of cheaper danmaku', () => {
   assert.equal(danmakuSlot([20, 10], 30), 0)
@@ -161,4 +161,14 @@ test('selected sc copy names the tier, the switch chip, and the charge', () => {
   })
   assert.equal(tierChoiceCopy({ tone: 'plain', price: 1 }).chip, '普通弹幕 · 换档')
   assert.equal(tierChoiceCopy({ tone: 'plain', price: 1 }).title, '确认发送普通弹幕?')
+})
+
+test('viewer tier duration is shown in minutes', () => {
+  assert.equal(tierDurationCopy(0), '0 分钟')
+  assert.equal(tierDurationCopy(30), '0.5 分钟')
+  assert.equal(tierDurationCopy(180), '3 分钟')
+  assert.equal(tierDurationCopy(300), '5 分钟')
+  assert.equal(tierDurationCopy(500), '8.3 分钟')
+  assert.equal(tierDurationCopy(undefined), '0 分钟')
+  assert.equal(tierDurationCopy(1.5), '0 分钟')
 })

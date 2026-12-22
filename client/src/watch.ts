@@ -1,5 +1,5 @@
 import { callbackProblem, displayName, viewerExternalUserId } from './funloom.js'
-import { danmakuDetailBox, danmakuDetailCopy, danmakuEntry, danmakuFlyPoint, danmakuPrice, danmakuProgress, danmakuRemain, mineCardCopy, mineStillVisible, tierChoiceCopy } from './danmakuOrder.js'
+import { danmakuDetailBox, danmakuDetailCopy, danmakuEntry, danmakuFlyPoint, danmakuPrice, danmakuProgress, danmakuRemain, mineCardCopy, mineStillVisible, tierChoiceCopy, tierDurationCopy } from './danmakuOrder.js'
 import { diamondLabel, giftCaption } from './giftCopy.js'
 import { kkAmount } from './kkAmount.js'
 import { openRoomSocket } from './room.js'
@@ -334,7 +334,7 @@ function renderTiers() {
     price.textContent = diamondLabel(item.exchangePrice)
     const duration = document.createElement('span')
     duration.className = 'tier-meta'
-    duration.textContent = `${Number.isInteger(item.seconds) ? item.seconds : 0} 秒`
+    duration.textContent = tierDurationCopy(item.seconds)
     button.append(mark, title, price, duration)
     tierGrid.append(button)
   }
