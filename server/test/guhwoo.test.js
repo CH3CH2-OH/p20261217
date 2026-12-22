@@ -65,7 +65,6 @@ test('session create carries the admin settings and sends the idle action after 
   const handle = await gateway.openSession({
     ...savedConfig(),
     brain: 'none',
-    language: 'en',
     persona: '',
     maxDurationSeconds: 1800,
     idleTimeoutSeconds: 300,
@@ -77,7 +76,7 @@ test('session create carries the admin settings and sends the idle action after 
   assert.equal(handle.sessionId, 'sess_2')
   const body = JSON.parse(calls.find((call) => call[0] === 'POST' && String(call[1]).endsWith('/v1/live/sessions'))[2])
   assert.equal(body.brain, 'none')
-  assert.equal(body.language, 'en')
+  assert.equal('language' in body, false)
   assert.equal(body.max_duration_seconds, 1800)
   assert.equal(body.idle_timeout_seconds, 300)
   assert.equal(body.start_image, 'sofa')
@@ -85,6 +84,29 @@ test('session create carries the admin settings and sends the idle action after 
   assert.deepEqual(body.rtmp_urls, ['rtmp://203.0.113.10:1935/live/abc', 'rtmps://live.example.com/app/key'])
   assert.equal('persona' in body.character, false)
   assert.deepEqual(sent, [{ type: 'idle', prompt: '她看向镜头' }])
+})
+
+test('session create sends male or female gender to Guhwoo', async () => {
+  const bodies = []
+  const gateway = createGuhwooGateway({
+    apiBase: 'https://api.guhwoo.com',
+    fetch: async (url, options = {}) => {
+      if (String(url).startsWith('https://example.com/')) {
+        return { ok: true, status: 200, headers: { get: () => 'image/jpeg' }, arrayBuffer: async () => new Uint8Array([1]).buffer }
+      }
+      if (url.endsWith('/v1/live/assets') && options.method === 'POST') return json(200, { asset_id: 'asset_gender' })
+      if (url.endsWith('/v1/live/sessions') && options.method === 'POST') {
+        bodies.push(JSON.parse(options.body))
+        return json(201, { session_id: `sess_${bodies.length}`, control_url: 'wss://api.guhwoo.com/control' })
+      }
+      return json(200, {})
+    },
+    connectSocket: () => ({ send() {}, close() {}, onMessage(fn) { fn(JSON.stringify({ type: 'session.ready' })) }, onClose() {} }),
+  })
+  await gateway.openSession({ ...savedConfig(), gender: '男' })
+  await gateway.openSession({ ...savedConfig(), gender: '女' })
+  assert.equal(bodies[0].character.gender, 'male')
+  assert.equal(bodies[1].character.gender, 'female')
 })
 
 test('client voice does not ask Guhwoo to push RTMP', async () => {
@@ -113,9 +135,236 @@ test('client voice does not ask Guhwoo to push RTMP', async () => {
   assert.equal(handle.whepUrl, 'https://play.example/whep')
 })
 
+test('face images are uploaded and sent as session scenes', async () => {
+  const calls = []
+  const gateway = createGuhwooGateway({
+    apiBase: 'https://api.guhwoo.com',
+    fetch: async (url, options = {}) => {
+      calls.push([options.method || 'GET', url, options.headers?.['content-type'], options.body])
+      if (String(url).startsWith('https://example.com/')) {
+        return { ok: true, status: 200, headers: { get: () => 'image/jpeg' }, arrayBuffer: async () => new Uint8Array([1]).buffer }
+      }
+      if (url.endsWith('/v1/live/assets') && options.method === 'POST') {
+        return json(200, { asset_id: options.headers['content-type'] === 'image/png' ? 'asset_room' : 'asset_kitchen' })
+      }
+      if (url.endsWith('/v1/live/sessions') && options.method === 'POST') {
+        return json(201, { session_id: 'sess_faces', control_url: 'wss://api.guhwoo.com/control', stream: { whep_url: 'https://play.example/whep' } })
+      }
+      return json(200, {})
+    },
+    connectSocket: () => ({ send() {}, close() {}, onMessage(fn) { fn(JSON.stringify({ type: 'session.ready' })) }, onClose() {} }),
+  })
+  await gateway.openSession({
+    ...savedConfig(),
+    startImage: 'face2',
+    scenes: [
+      { id: 'face1', image: 'data:image/png;base64,YQ==', description: '卧室' },
+      { id: 'face2', image: 'https://example.com/kitchen.jpg', description: '厨房' },
+    ],
+  })
+  const body = JSON.parse(calls.find((call) => String(call[1]).endsWith('/v1/live/sessions'))[3])
+  assert.equal(body.images.face1.image, 'asset_room')
+  assert.equal(body.images.face1.description, '卧室')
+  assert.equal(body.images.face2.image, 'asset_kitchen')
+  assert.equal(body.start_image, 'face2')
+  const uploads = calls.filter((call) => String(call[1]).endsWith('/v1/live/assets'))
+  const pngUpload = uploads.find((call) => call[2] === 'image/png')
+  assert.equal(Buffer.from(pngUpload[3]).toString(), 'a')
+})
+
+test('session create retries when Guhwoo has no free renderer', async () => {
+  let creates = 0
+  const gateway = createGuhwooGateway({
+    apiBase: 'https://api.guhwoo.com',
+    fetch: async (url, options = {}) => {
+      if (String(url).startsWith('https://example.com/')) {
+        return { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => new Uint8Array([1]).buffer }
+      }
+      if (url.endsWith('/v1/live/assets') && options.method === 'POST') return json(200, { asset_id: 'asset_test' })
+      if (url.endsWith('/v1/live/sessions') && options.method === 'POST') {
+        creates += 1
+        if (creates === 1) return json(503, { error: { message: 'no free instance, please retry later' } })
+        return json(201, { session_id: 'sess_retry', control_url: 'wss://api.guhwoo.com/control' })
+      }
+      return json(200, {})
+    },
+    connectSocket: () => ({
+      send() {},
+      close() {},
+      onMessage(fn) { fn(JSON.stringify({ type: 'session.ready' })) },
+      onClose() {},
+    }),
+    wait: async () => {},
+  })
+  const handle = await gateway.openSession(savedConfig())
+  assert.equal(handle.sessionId, 'sess_retry')
+  assert.equal(creates, 2)
+})
+
+test('session create waits for Guhwoo Retry-After before trying again', async () => {
+  const waits = []
+  let creates = 0
+  const gateway = createGuhwooGateway({
+    apiBase: 'https://api.guhwoo.com',
+    fetch: async (url, options = {}) => {
+      if (String(url).startsWith('https://example.com/')) {
+        return { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => new Uint8Array([1]).buffer }
+      }
+      if (url.endsWith('/v1/live/assets') && options.method === 'POST') return json(200, { asset_id: 'asset_test' })
+      if (url.endsWith('/v1/live/sessions') && options.method === 'POST') {
+        creates += 1
+        if (creates === 1) return json(503, { error: { message: 'no free instance, please retry later' } }, { 'retry-after': '10' })
+        return json(201, { session_id: 'sess_wait', control_url: 'wss://api.guhwoo.com/control' })
+      }
+      return json(200, {})
+    },
+    connectSocket: () => ({
+      send() {},
+      close() {},
+      onMessage(fn) { fn(JSON.stringify({ type: 'session.ready' })) },
+      onClose() {},
+    }),
+    wait: async (ms) => { waits.push(ms) },
+  })
+  const handle = await gateway.openSession(savedConfig())
+  assert.equal(handle.sessionId, 'sess_wait')
+  assert.deepEqual(waits, [10000])
+})
+
+test('a hung Guhwoo upload fails instead of leaving start stuck', async () => {
+  const gateway = createGuhwooGateway({
+    apiBase: 'https://api.guhwoo.com',
+    timeoutMs: 20,
+    fetch: async (url, options = {}) => {
+      if (String(url).startsWith('https://example.com/')) {
+        return { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => new Uint8Array([1]).buffer }
+      }
+      if (url.endsWith('/v1/live/assets') && options.method === 'POST') {
+        return new Promise((_, reject) => {
+          options.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+        })
+      }
+      return json(200, {})
+    },
+    connectSocket: () => ({ send() {}, close() {}, onMessage() {}, onClose() {} }),
+  })
+  await assert.rejects(gateway.openSession(savedConfig()), /超时/)
+})
+
+test('openSession reports upload, create, and SDK events before ready', async () => {
+  const stages = []
+  const events = []
+  const gateway = createGuhwooGateway({
+    apiBase: 'https://api.guhwoo.com',
+    fetch: async (url, options = {}) => {
+      if (String(url).startsWith('https://example.com/')) {
+        return { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => new Uint8Array([1]).buffer }
+      }
+      if (url.endsWith('/v1/live/assets') && options.method === 'POST') return json(200, { asset_id: 'asset_stage' })
+      if (url.endsWith('/v1/live/sessions') && options.method === 'POST') {
+        return json(201, { session_id: 'sess_stage', control_url: 'wss://api.guhwoo.com/control' })
+      }
+      return json(200, {})
+    },
+    connectSocket: () => ({
+      send() {},
+      close() {},
+      onMessage(fn) {
+        fn(JSON.stringify({ type: 'rtmp.status', index: 0, host: 'live.example', state: 'connecting' }))
+        fn(JSON.stringify({ type: 'session.ready' }))
+      },
+      onClose() {},
+    }),
+  })
+  await gateway.openSession({
+    ...savedConfig(),
+    onProgress: (text) => stages.push(text),
+    onEvent: (event) => events.push(event),
+  })
+  assert.equal(stages.some((text) => /上传/.test(text)), true)
+  assert.equal(stages.some((text) => /创建会话|等待开播/.test(text)), true)
+  assert.equal(events.some((event) => event.type === 'rtmp.status' && event.state === 'connecting'), true)
+  assert.equal(events.some((event) => event.type === 'session.ready'), true)
+})
+
+test('closeSession deletes a leftover Guhwoo session', async () => {
+  const calls = []
+  const gateway = createGuhwooGateway({
+    apiBase: 'https://api.guhwoo.com',
+    fetch: async (url, options = {}) => {
+      calls.push([options.method || 'GET', url])
+      return json(200, {})
+    },
+    connectSocket: () => ({ send() {}, close() {}, onMessage() {}, onClose() {} }),
+  })
+  assert.equal(await gateway.closeSession('gw_live_secret', 'sess_left'), true)
+  assert.deepEqual(calls, [['DELETE', 'https://api.guhwoo.com/v1/live/sessions/sess_left']])
+})
+
+test('openSession retries a transient image download failure', async () => {
+  let downloads = 0
+  const gateway = createGuhwooGateway({
+    apiBase: 'https://api.guhwoo.com',
+    wait: async () => {},
+    fetch: async (url, options = {}) => {
+      if (String(url).startsWith('https://example.com/')) {
+        downloads += 1
+        if (downloads === 1) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ETIMEDOUT' } })
+        return { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => new Uint8Array([1]).buffer }
+      }
+      if (url.endsWith('/v1/live/assets') && options.method === 'POST') return json(200, { asset_id: 'asset_retry' })
+      if (url.endsWith('/v1/live/sessions') && options.method === 'POST') {
+        return json(201, { session_id: 'sess_retry_net', control_url: 'wss://api.guhwoo.com/control' })
+      }
+      return json(200, {})
+    },
+    connectSocket: () => ({ send() {}, close() {}, onMessage(fn) { fn(JSON.stringify({ type: 'session.ready' })) }, onClose() {} }),
+  })
+  const handle = await gateway.openSession(savedConfig())
+  assert.equal(handle.sessionId, 'sess_retry_net')
+  assert.equal(downloads, 2)
+})
+
+test('openSession reports a Chinese error after Guhwoo upload keeps timing out', async () => {
+  const gateway = createGuhwooGateway({
+    apiBase: 'https://api.guhwoo.com',
+    wait: async () => {},
+    fetch: async (url, options = {}) => {
+      if (String(url).startsWith('https://example.com/')) {
+        return { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => new Uint8Array([1]).buffer }
+      }
+      if (url.endsWith('/v1/live/assets') && options.method === 'POST') {
+        throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ETIMEDOUT' } })
+      }
+      return json(200, {})
+    },
+    connectSocket: () => ({ send() {}, close() {}, onMessage() {}, onClose() {} }),
+  })
+  await assert.rejects(gateway.openSession(savedConfig()), (error) => error.status === 502 && error.message === '连接 Guhwoo 失败，请重试')
+})
+
+test('closeSession treats a missing session as already closed and keeps a failed close', async () => {
+  const gateway = createGuhwooGateway({
+    apiBase: 'https://api.guhwoo.com',
+    fetch: async (url) => {
+      if (String(url).endsWith('/sess_gone')) return json(404, { error: { message: 'not found' } })
+      return json(500, { error: { message: 'busy' } })
+    },
+    connectSocket: () => ({ send() {}, close() {}, onMessage() {}, onClose() {} }),
+  })
+  assert.equal(await gateway.closeSession('gw_live_secret', 'sess_gone'), true)
+  assert.equal(await gateway.closeSession('gw_live_secret', 'sess_busy'), false)
+})
+
 function savedConfig() {
   return { apiKey: 'gw_live_secret', image: 'https://example.com/a.png', description: '外貌', voice: '声音', persona: '人设', aspectRatio: '16:9', rtmpUrl: 'rtmp://203.0.113.10:1935/live/abc' }
 }
-function json(status, body) {
-  return { status, ok: status < 400, json: async () => body, text: async () => JSON.stringify(body) }
+function json(status, body, headers = {}) {
+  return {
+    status,
+    ok: status < 400,
+    headers: { get: (name) => headers[name] || headers[String(name).toLowerCase()] || null },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  }
 }

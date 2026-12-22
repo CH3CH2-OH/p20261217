@@ -26,11 +26,23 @@ function safeAvatar(raw, apiBaseUrl) {
   }
 }
 
-export function createFunloomLogin(store, { createClient = createFunloomServerClient, viewersFile = '' } = {}) {
+export function createFunloomLogin(store, { createClient = createFunloomServerClient, viewersFile = '', onReplaced = () => {} } = {}) {
   const viewers = new Map(Object.entries(viewersFile ? readJson(viewersFile, {}) : {}))
+  function persist() {
+    if (viewersFile) writeJsonAtomic(viewersFile, Object.fromEntries(viewers))
+  }
   function remember(chatToken, profile) {
     viewers.set(chatToken, profile)
-    if (viewersFile) writeJsonAtomic(viewersFile, Object.fromEntries(viewers))
+    persist()
+  }
+  function forgetUser(id) {
+    let changed = false
+    for (const [token, profile] of [...viewers.entries()]) {
+      if (profile?.id !== id) continue
+      viewers.delete(token)
+      changed = true
+    }
+    if (changed) persist()
   }
   function ready(value) {
     return Boolean(value.appId && value.appSecret && value.apiBaseUrl && value.frontendBaseUrl)
@@ -87,7 +99,9 @@ export function createFunloomLogin(store, { createClient = createFunloomServerCl
         }
       }
       const chatToken = randomBytes(18).toString('hex')
+      forgetUser(id)
       remember(chatToken, { id, nickname, avatarUrl })
+      onReplaced(id)
       return { id, nickname, avatarUrl, chatToken }
     },
     viewer(chatToken) {

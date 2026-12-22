@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { readJson, writeJsonAtomic } from './atomicJson.js'
-import { normalizeSlots } from './broadcastSchedule.js'
+import { activeOverride, currentPlan, normalizePlans, normalizeSlots, overrideConflicts, parseDateTime, planWindowEnd, validTimeZone, zonedParts } from './broadcastSchedule.js'
 
 export function buildRtmpUrl(ingestHost, streamKey, port = Number(process.env.RTMP_PORT || 1935)) {
   return `rtmp://${ingestHost}:${port}/live/${streamKey}`
@@ -16,8 +16,70 @@ function text(value) {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+function sessionQueue(value) {
+  if (Array.isArray(value)) return [...new Set(value.map(text).filter(Boolean))]
+  const single = text(value)
+  return single ? [single] : []
+}
+
 function codePoints(value) {
   return [...value].length
+}
+
+const faceIdPattern = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/
+
+export function assignFaceIds(faces) {
+  const used = new Set()
+  return (Array.isArray(faces) ? faces : []).map((face) => {
+    const current = text(face?.id)
+    if (faceIdPattern.test(current) && current !== 'character' && !used.has(current)) {
+      used.add(current)
+      return { ...face, id: current }
+    }
+    let number = 1
+    while (used.has(`face${number}`)) number += 1
+    const id = `face${number}`
+    used.add(id)
+    return { ...face, id }
+  })
+}
+
+export function rewriteFaceTargets(faces) {
+  const list = Array.isArray(faces) ? faces : []
+  const ids = new Set(list.map((face) => text(face?.id)).filter(Boolean))
+  const names = new Map()
+  for (const face of list) {
+    const name = text(face?.name)
+    if (name && !names.has(name)) names.set(name, text(face.id))
+  }
+  return list.map((face) => {
+    const self = text(face?.id)
+    const targets = []
+    for (const raw of Array.isArray(face?.targets) ? face.targets : []) {
+      const value = text(raw)
+      const id = ids.has(value) ? value : names.get(value) || ''
+      if (!id || id === self || targets.includes(id)) continue
+      targets.push(id)
+      if (targets.length >= 19) break
+    }
+    return { ...face, targets }
+  })
+}
+
+function cooldownValue(value) {
+  const number = Number(value)
+  return [1, 2, 3, 5].includes(number) ? number : 2
+}
+
+export function liveScenesFromFaces(faces) {
+  const assigned = assignFaceIds(ensureCharacterFace({ faces, image: '' }).faces)
+  const scenes = assigned.filter((face) => face.opening !== true && text(face.image)).map((face) => ({
+    id: face.id,
+    image: text(face.image),
+    description: text(face.name) || '差分',
+  }))
+  if (scenes.length > 19) throw new Error('差分图片最多 19 张')
+  return { faces: assigned, scenes, startImage: '' }
 }
 
 function httpUrl(value) {
@@ -37,10 +99,58 @@ function httpsUrl(value) {
   }
 }
 
-function portNumber(value, fallback) {
+function coverUrl(value) {
+  if (httpsUrl(value)) return value
+  if (typeof value === 'string' && value.startsWith('data:image/')) return value
+  return ''
+}
+
+function blankCharacterFace() {
+  return { id: '', name: '差分1', image: '', opening: true, targets: [], condition: '', maxRounds: '不限' }
+}
+
+function openingFace(faces) {
+  const list = Array.isArray(faces) ? faces : []
+  return list.find((face) => face.opening === true) || list[0] || null
+}
+
+function normalizeMaxRounds(value) {
+  const raw = text(value)
+  if (!raw || raw === '不限') return '不限'
+  if (!/^[1-9]\d*$/.test(raw)) throw new Error('faces')
+  const number = Number(raw)
+  if (!Number.isSafeInteger(number) || number < 1) throw new Error('faces')
+  return String(number)
+}
+
+function ensureCharacterFace(role, previousFaces) {
+  const faces = Array.isArray(role?.faces) ? role.faces.map((face) => ({ ...face })) : []
+  if (faces.length === 0) faces.push(blankCharacterFace())
+  let openingUsed = false
+  for (const face of faces) {
+    const opening = face.opening === true && !openingUsed
+    face.opening = opening
+    if (opening) openingUsed = true
+  }
+  if (!openingUsed) faces[0].opening = true
+  const opening = openingFace(faces)
+  const previousOpening = openingFace(previousFaces)
+  const canMigrate = !previousOpening || !text(previousOpening.image)
+  if (canMigrate && opening && !text(opening.image) && coverUrl(role?.image)) opening.image = text(role.image)
+  if (previousFaces !== undefined && opening && !text(opening.image) && faces.some((face) => text(face.image))) {
+    throw new Error('开场差分还没有图片')
+  }
+  const assigned = rewriteFaceTargets(assignFaceIds(faces))
+  role.faces = assigned
+  role.image = text(openingFace(assigned)?.image)
+  return role
+}
+
+function ingestPortValue(value, fallback) {
+  if (value == null || value === '') return fallback
   const port = Number(value)
   if (Number.isInteger(port) && port >= 1 && port <= 65535) return port
-  return fallback
+  throw new Error('ingestPort')
 }
 
 function validIngestHost(value) {
@@ -128,19 +238,33 @@ function originOnly(value) {
   }
 }
 
-export function createConfigStore({ dataDir, projectRoot }) {
+export function createConfigStore({ dataDir, projectRoot, now = () => new Date() }) {
   const funloomFile = path.join(dataDir, 'funloom.json')
+  const tmsFile = path.join(dataDir, 'tms.json')
   const guhwooFile = path.join(dataDir, 'guhwoo.json')
+  const liveSessionsFile = path.join(dataDir, 'liveSessions.json')
+  const toolsFile = path.join(dataDir, 'toolsGuhwoo.json')
   const rolesFile = path.join(dataDir, 'roles.json')
   const scheduleFile = path.join(dataDir, 'schedule.json')
   const broadcastFile = path.join(dataDir, 'broadcasts.json')
-  const emptySchedule = { enabled: false, startTime: '09:00', endTime: '22:00', replayUrl: '', saveVideo: false, slots: [], virtualOnline: 0 }
+  const emptySchedule = { enabled: false, startTime: '09:00', endTime: '22:00', replayUrl: '', saveVideo: false, slots: [], virtualOnline: 0, timezone: 'Asia/Shanghai', plans: [], pausedUntil: null, manualHold: false, tempLive: null, skipMarks: [] }
   let openBroadcast = null
   const emptyFunloom = { appId: '', apiBaseUrl: '', frontendBaseUrl: '', hostOrigin: '', appSecret: '' }
+  const emptyTms = { enabled: false, secretId: '', secretKey: '', bizType: '', region: 'ap-guangzhou' }
+  function loadTms() {
+    const saved = { ...emptyTms, ...readJson(tmsFile, {}) }
+    return {
+      enabled: saved.enabled === true,
+      secretId: text(saved.secretId),
+      secretKey: text(saved.secretKey),
+      bizType: text(saved.bizType),
+      region: text(saved.region) || 'ap-guangzhou',
+    }
+  }
   const emptyGuhwoo = {
-    apiKey: '', hostName: '', image: '', description: '', voice: '', persona: '', aspectRatio: 'auto',
+    apiKey: '', testApiKey: '', testStreamKey: '', hostName: '', image: '', description: '', voice: '', persona: '', aspectRatio: 'auto',
     ingestHost: '', ingestPort: 1935, streamKey: '',
-    brain: 'hosted', language: 'zh', maxDurationSeconds: null, idleTimeoutSeconds: null,
+    brain: 'hosted', maxDurationSeconds: null, idleTimeoutSeconds: null,
     idlePrompt: '', idleActions: [], voiceSource: 'platform', startImage: '', scenes: [], extraRtmpUrls: [],
   }
 
@@ -150,10 +274,46 @@ export function createConfigStore({ dataDir, projectRoot }) {
   function loadAccount() {
     return { ...emptyGuhwoo, ...readJson(guhwooFile, {}) }
   }
+  function accountBasics(account = loadAccount()) {
+    return {
+      apiKey: account.apiKey || '',
+      testApiKey: account.testApiKey || '',
+      testStreamKey: account.testStreamKey || '',
+      ingestHost: account.ingestHost || '',
+      ingestPort: account.ingestPort || 1935,
+      streamKey: account.streamKey || '',
+      extraRtmpUrls: account.extraRtmpUrls || [],
+    }
+  }
+  function writeAccount(account) {
+    writeJsonAtomic(guhwooFile, {
+      apiKey: account.apiKey || '',
+      testApiKey: account.testApiKey || '',
+      testStreamKey: account.testStreamKey || '',
+      ingestHost: account.ingestHost || '',
+      ingestPort: account.ingestPort || 1935,
+      streamKey: account.streamKey || '',
+      extraRtmpUrls: account.extraRtmpUrls || [],
+    })
+  }
+  function loadToolsCharacter() {
+    const stored = readJson(toolsFile, null)
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+      return { ...blankCharacter(), extraRtmpUrls: [], ...characterOf(stored), extraRtmpUrls: Array.isArray(stored.extraRtmpUrls) ? stored.extraRtmpUrls : [] }
+    }
+    const account = loadAccount()
+    const migrated = { ...characterOf(account), extraRtmpUrls: account.extraRtmpUrls || [] }
+    if (account.hostName || account.image || account.description) writeJsonAtomic(toolsFile, migrated)
+    return migrated
+  }
+  let catalogCache = null
   function readCatalog() {
+    if (catalogCache) return catalogCache
     const raw = readJson(rolesFile, { activeId: null, roles: [] })
-    if (!raw || !Array.isArray(raw.roles)) return { activeId: null, roles: [] }
-    return { activeId: typeof raw.activeId === 'string' ? raw.activeId : null, roles: raw.roles }
+    catalogCache = !raw || !Array.isArray(raw.roles)
+      ? { activeId: null, roles: [] }
+      : { activeId: typeof raw.activeId === 'string' ? raw.activeId : null, roles: raw.roles }
+    return catalogCache
   }
   function characterOf(role) {
     return {
@@ -161,10 +321,10 @@ export function createConfigStore({ dataDir, projectRoot }) {
       image: role.image || '',
       description: role.description || '',
       voice: role.voice || '',
+      gender: role.gender === '男' || role.gender === '女' ? role.gender : '',
       persona: role.persona || '',
       aspectRatio: role.aspectRatio || 'auto',
       brain: role.brain || 'hosted',
-      language: role.language || 'zh',
       maxDurationSeconds: role.maxDurationSeconds ?? null,
       idleTimeoutSeconds: role.idleTimeoutSeconds ?? null,
       idlePrompt: role.idlePrompt || '',
@@ -177,22 +337,35 @@ export function createConfigStore({ dataDir, projectRoot }) {
   function blankCharacter() {
     return characterOf({})
   }
-  function loadGuhwoo() {
+  function persistCharacterFaces(catalog) {
+    let changed = false
+    for (const role of catalog.roles) {
+      const before = JSON.stringify({ image: role.image || '', faces: role.faces || [] })
+      ensureCharacterFace(role)
+      if (JSON.stringify({ image: role.image || '', faces: role.faces || [] }) !== before) changed = true
+    }
+    if (changed) writeCatalog(catalog)
+    return catalog
+  }
+  function loadOfficialGuhwoo() {
     const account = loadAccount()
-    const active = readCatalog().roles.find((role) => role.id === readCatalog().activeId)
-    if (!active) return account
-    return { ...account, ...characterOf(active) }
+    const catalog = persistCharacterFaces(readCatalog())
+    const active = catalog.roles.find((role) => role.id === catalog.activeId)
+    return { ...accountBasics(account), extraRtmpUrls: account.extraRtmpUrls || [], ...characterOf(active || {}) }
+  }
+  function loadToolsGuhwoo() {
+    const tools = loadToolsCharacter()
+    return { ...accountBasics(), ...tools }
+  }
+  function loadGuhwoo() {
+    return loadOfficialGuhwoo()
   }
   function writeCatalog(catalog) {
+    catalogCache = catalog
     writeJsonAtomic(rolesFile, catalog)
   }
-  function coverUrl(value) {
-    if (httpsUrl(value)) return value
-    if (typeof value === 'string' && value.startsWith('data:image/')) return value
-    return ''
-  }
   function emptyProfile() {
-    return { gender: '', roomTitle: '', personaLook: '', openingVoice: '', boundary: '', autoSwitch: true, replays: [], faces: [] }
+    return { gender: '', roomTitle: '', personaLook: '', openingVoice: '', boundary: '', autoSwitch: true, autoSwitchCooldown: 2, replays: [], faces: [blankCharacterFace()] }
   }
   function clipText(value, max, name) {
     const result = text(value)
@@ -208,21 +381,37 @@ export function createConfigStore({ dataDir, projectRoot }) {
       return { title, seconds }
     })
   }
-  function normalizeFaces(input) {
-    if (!Array.isArray(input) || input.length > 12) throw new Error('faces')
-    let openingUsed = false
-    return input.map((item) => {
-      const name = text(item?.name)
-      const image = text(item?.image)
+  function facePicturePath(roleId, faceId) {
+    return `/api/admin/roles/${roleId}/faces/${faceId}`
+  }
+  function restoreFaceImage(roleId, existingFaces, faceId, image) {
+    if (!image.startsWith('/api/admin/roles/')) return image
+    if (!roleId || !faceId || image !== facePicturePath(roleId, faceId)) throw new Error('faces')
+    const found = (Array.isArray(existingFaces) ? existingFaces : []).find((face) => face.id === faceId)
+    return text(found?.image)
+  }
+  function keptHttpsFace(image, existingFaces, faceId, existingCover) {
+    if (!httpsUrl(image)) return false
+    const found = (Array.isArray(existingFaces) ? existingFaces : []).find((face) => face.id && face.id === faceId)
+    if (found && text(found.image) === image) return true
+    return Boolean(existingCover && image === existingCover)
+  }
+  function normalizeFaces(input, existingFaces, roleId, existingCover) {
+    if (!Array.isArray(input)) throw new Error('faces')
+    const source = input.length ? input : [blankCharacterFace()]
+    const faces = source.map((item) => {
+      const name = text(item?.name) || '差分'
+      const id = text(item?.id)
+      const image = restoreFaceImage(roleId, existingFaces, id, text(item?.image))
       const condition = text(item?.condition)
-      const maxRounds = text(item?.maxRounds) || '不限'
-      if (!name || codePoints(name) > 16 || codePoints(condition) > 80 || codePoints(maxRounds) > 8) throw new Error('faces')
-      if (image && !coverUrl(image)) throw new Error('faces')
-      const opening = item?.opening === true && !openingUsed
-      if (opening) openingUsed = true
-      const targets = Array.isArray(item?.targets) ? item.targets.map((target) => text(target)).filter(Boolean).slice(0, 8) : []
-      return { name, image, opening, targets, condition, maxRounds }
+      const maxRounds = normalizeMaxRounds(item?.maxRounds)
+      if (!name || codePoints(name) > 16 || codePoints(condition) > 80) throw new Error('faces')
+      if (image && !image.startsWith('data:image/') && !keptHttpsFace(image, existingFaces, id, existingCover)) throw new Error('faces')
+      const opening = item?.opening === true
+      const targets = Array.isArray(item?.targets) ? item.targets.map((target) => text(target)).filter(Boolean).slice(0, 19) : []
+      return { id, name, image, opening, targets, condition, maxRounds }
     })
+    return assignFaceIds(faces)
   }
   function profileOf(role) {
     return {
@@ -232,11 +421,12 @@ export function createConfigStore({ dataDir, projectRoot }) {
       openingVoice: text(role?.openingVoice),
       boundary: text(role?.boundary),
       autoSwitch: role?.autoSwitch !== false,
+      autoSwitchCooldown: cooldownValue(role?.autoSwitchCooldown),
       replays: Array.isArray(role?.replays) ? role.replays : [],
       faces: Array.isArray(role?.faces) ? role.faces : [],
     }
   }
-  function applyProfile(existing, input) {
+  function applyProfile(existing, input, roleId) {
     const gender = input?.gender === undefined ? (existing.gender || '') : text(input.gender)
     if (gender && gender !== '男' && gender !== '女') throw new Error('gender')
     return {
@@ -246,12 +436,17 @@ export function createConfigStore({ dataDir, projectRoot }) {
       openingVoice: input?.openingVoice === undefined ? (existing.openingVoice || '') : clipText(input.openingVoice, 200, 'openingVoice'),
       boundary: input?.boundary === undefined ? (existing.boundary || '') : clipText(input.boundary, 300, 'boundary'),
       autoSwitch: input?.autoSwitch === undefined ? existing.autoSwitch !== false : input.autoSwitch === true,
+      autoSwitchCooldown: input?.autoSwitchCooldown === undefined ? cooldownValue(existing.autoSwitchCooldown) : cooldownValue(input.autoSwitchCooldown),
       replays: input?.replays === undefined ? (existing.replays || []) : normalizeReplays(input.replays),
-      faces: input?.faces === undefined ? (existing.faces || []) : normalizeFaces(input.faces),
+      faces: input?.faces === undefined ? (existing.faces || []) : normalizeFaces(input.faces, existing.faces, roleId, existing.image),
     }
   }
   function roleCard(role, activeId) {
-    const image = coverUrl(role.image)
+    const opening = openingFace(role.faces)
+    const raw = coverUrl(role.image)
+    const image = raw.startsWith('data:image/') && opening?.id
+      ? facePicturePath(role.id, opening.id)
+      : raw
     return {
       id: role.id,
       name: role.hostName || '未命名',
@@ -286,17 +481,37 @@ export function createConfigStore({ dataDir, projectRoot }) {
     const role = roleFromAccount(account)
     const created = { activeId: role.id, roles: [role] }
     writeCatalog(created)
+    writeJsonAtomic(guhwooFile, { ...accountBasics(account), extraRtmpUrls: account.extraRtmpUrls || [] })
     return created
   }
   function syncActiveAccount(catalog) {
     const account = loadAccount()
-    const active = catalog.roles.find((role) => role.id === catalog.activeId)
-    writeJsonAtomic(guhwooFile, { ...account, ...(active ? characterOf(active) : blankCharacter()) })
+    writeJsonAtomic(guhwooFile, { ...accountBasics(account), extraRtmpUrls: account.extraRtmpUrls || [] })
+  }
+  function publishedRoleIds(catalog) {
+    return new Set((catalog.roles || []).filter((role) => role.published === true).map((role) => role.id))
+  }
+  function publishedRawPlans(plans, catalog) {
+    const ids = publishedRoleIds(catalog)
+    return (Array.isArray(plans) ? plans : []).filter((plan) => ids.has(String(plan?.roleId || '').trim()))
+  }
+  function readPublishedPlans(plans, catalog) {
+    try {
+      return normalizePlans(publishedRawPlans(plans, catalog))
+    } catch {
+      return []
+    }
+  }
+  function dropUnpublishedPlans() {
+    const raw = readJson(scheduleFile, null)
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.plans)) return
+    const kept = readPublishedPlans(raw.plans, readCatalog())
+    if (kept.length === raw.plans.length) return
+    writeJsonAtomic(scheduleFile, { ...raw, plans: kept })
   }
   function applyCharacter(existing, input, published) {
     const aspectRatio = text(input?.aspectRatio) || existing.aspectRatio || 'auto'
     const brain = text(input?.brain) || existing.brain || 'hosted'
-    const language = text(input?.language) || existing.language || 'zh'
     const voiceSource = text(input?.voiceSource) || existing.voiceSource || 'platform'
     const scenes = input?.scenes === undefined ? (existing.scenes || []) : normalizeScenes(input.scenes)
     const startImage = input?.startImage === undefined ? (existing.startImage || '') : text(input.startImage)
@@ -311,7 +526,6 @@ export function createConfigStore({ dataDir, projectRoot }) {
       persona: input?.persona === undefined ? (existing.persona || '') : text(input.persona),
       aspectRatio,
       brain,
-      language,
       voiceSource,
       scenes,
       startImage,
@@ -326,7 +540,6 @@ export function createConfigStore({ dataDir, projectRoot }) {
     if (codePoints(value.voice) > 200) throw new Error('voice')
     if (codePoints(value.persona) > 500) throw new Error('persona')
     if (!['hosted', 'none'].includes(value.brain)) throw new Error('brain')
-    if (!['zh', 'en', 'yue'].includes(value.language)) throw new Error('language')
     if (!['auto', '9:16', '16:9'].includes(value.aspectRatio)) throw new Error('aspectRatio')
     if (!['platform', 'client'].includes(value.voiceSource)) throw new Error('voiceSource')
     if (value.startImage && value.startImage !== 'character' && !value.scenes.some((scene) => scene.id === value.startImage)) throw new Error('startImage')
@@ -339,10 +552,37 @@ export function createConfigStore({ dataDir, projectRoot }) {
     const personaOk = value.brain === 'none' || value.persona
     return Boolean(value.apiKey && httpsUrl(value.image) && value.description && value.voice && personaOk && validIngestHost(value.ingestHost) && value.streamKey)
   }
+  function officialReady(value) {
+    const personaOk = value.brain === 'none' || value.persona
+    return Boolean(value.apiKey && coverUrl(value.image) && value.description && value.voice && personaOk && validIngestHost(value.ingestHost) && value.streamKey)
+  }
 
   return {
+    now,
     loadGuhwoo,
+    loadOfficialGuhwoo,
+    loadToolsGuhwoo,
     loadFunloom,
+    loadLiveSessions() {
+      const saved = readJson(liveSessionsFile, {})
+      return { official: sessionQueue(saved.official), roleTest: sessionQueue(saved.roleTest) }
+    },
+    rememberLiveSession(kind, sessionId) {
+      const id = text(sessionId)
+      if ((kind !== 'official' && kind !== 'roleTest') || !id) return this.loadLiveSessions()
+      const saved = this.loadLiveSessions()
+      if (!saved[kind].includes(id)) saved[kind].push(id)
+      writeJsonAtomic(liveSessionsFile, saved)
+      return saved
+    },
+    forgetLiveSession(kind, sessionId) {
+      const id = text(sessionId)
+      if (kind !== 'official' && kind !== 'roleTest') return this.loadLiveSessions()
+      const saved = this.loadLiveSessions()
+      saved[kind] = saved[kind].filter((item) => item !== id)
+      writeJsonAtomic(liveSessionsFile, saved)
+      return saved
+    },
     publicFunloom() {
       const value = loadFunloom()
       if (!funloomReady(value)) return { configured: false, appId: null, hostOrigin: null }
@@ -382,8 +622,8 @@ export function createConfigStore({ dataDir, projectRoot }) {
       return this.adminFunloom()
     },
     publicGuhwoo() {
-      const value = loadGuhwoo()
-      const configured = guhwooReady(value)
+      const value = loadOfficialGuhwoo()
+      const configured = officialReady(value)
       return {
         configured,
         hostName: value.hostName || '',
@@ -392,7 +632,6 @@ export function createConfigStore({ dataDir, projectRoot }) {
         voice: configured ? value.voice : null,
         persona: configured ? value.persona : null,
         aspectRatio: configured ? value.aspectRatio : null,
-        language: configured ? value.language : null,
         brain: configured ? value.brain : null,
         maxDurationSeconds: configured ? value.maxDurationSeconds : null,
         idleTimeoutSeconds: configured ? value.idleTimeoutSeconds : null,
@@ -404,10 +643,24 @@ export function createConfigStore({ dataDir, projectRoot }) {
       }
     },
     adminGuhwoo() {
-      const value = loadGuhwoo()
+      const value = loadToolsGuhwoo()
       const configured = guhwooReady(value)
       return {
-        ...this.publicGuhwoo(),
+        configured,
+        hostName: value.hostName || '',
+        image: configured ? value.image : null,
+        description: configured ? value.description : null,
+        voice: configured ? value.voice : null,
+        persona: configured ? value.persona : null,
+        aspectRatio: configured ? value.aspectRatio : null,
+        brain: configured ? value.brain : null,
+        maxDurationSeconds: configured ? value.maxDurationSeconds : null,
+        idleTimeoutSeconds: configured ? value.idleTimeoutSeconds : null,
+        idlePrompt: configured ? value.idlePrompt : null,
+        idleActions: configured ? value.idleActions : [],
+        voiceSource: configured ? value.voiceSource : null,
+        startImage: configured ? value.startImage : null,
+        scenes: configured ? value.scenes : [],
         apiKeyMask: maskApiKey(value.apiKey),
         ingestHost: value.ingestHost || '',
         ingestPort: value.ingestPort || 1935,
@@ -416,17 +669,16 @@ export function createConfigStore({ dataDir, projectRoot }) {
       }
     },
     saveGuhwoo(input) {
-      const existing = loadGuhwoo()
+      const existing = loadToolsGuhwoo()
       const aspectRatio = text(input?.aspectRatio) || 'auto'
       const brain = text(input?.brain) || 'hosted'
-      const language = text(input?.language) || 'zh'
       const scenes = normalizeScenes(input?.scenes)
       const startImage = text(input?.startImage)
       const extraRtmpUrls = normalizeRtmpUrls(input?.extraRtmpUrls)
       const idle = normalizeIdle(input?.idlePrompt)
       const voiceSource = text(input?.voiceSource) || 'platform'
       const value = {
-        apiKey: text(input?.apiKey) || existing.apiKey,
+        apiKey: existing.apiKey,
         hostName: text(input?.hostName),
         image: text(input?.image),
         description: text(input?.description),
@@ -434,7 +686,6 @@ export function createConfigStore({ dataDir, projectRoot }) {
         persona: text(input?.persona),
         aspectRatio,
         brain,
-        language,
         maxDurationSeconds: optionalSeconds(input?.maxDurationSeconds, 'maxDurationSeconds'),
         idleTimeoutSeconds: optionalSeconds(input?.idleTimeoutSeconds, 'idleTimeoutSeconds'),
         idlePrompt: idle.idlePrompt,
@@ -444,7 +695,9 @@ export function createConfigStore({ dataDir, projectRoot }) {
         scenes,
         extraRtmpUrls,
         ingestHost: text(input?.ingestHost),
-        ingestPort: portNumber(input?.ingestPort, existing.ingestPort || 1935),
+        ingestPort: input && Object.prototype.hasOwnProperty.call(input, 'ingestPort')
+          ? ingestPortValue(input.ingestPort, existing.ingestPort || 1935)
+          : (existing.ingestPort || 1935),
         streamKey: existing.streamKey || randomBytes(9).toString('hex'),
       }
       if (codePoints(value.hostName) > 32) throw new Error('hostName')
@@ -456,24 +709,105 @@ export function createConfigStore({ dataDir, projectRoot }) {
       if (!['hosted', 'none'].includes(value.brain)) throw new Error('brain')
       if (value.brain !== 'none' && (codePoints(value.persona) < 1 || codePoints(value.persona) > 500)) throw new Error('persona')
       if (codePoints(value.persona) > 500) throw new Error('persona')
-      if (!['zh', 'en', 'yue'].includes(value.language)) throw new Error('language')
       if (!['auto', '9:16', '16:9'].includes(value.aspectRatio)) throw new Error('aspectRatio')
       if (!['platform', 'client'].includes(value.voiceSource)) throw new Error('voiceSource')
       if (value.startImage && value.startImage !== 'character' && !value.scenes.some((scene) => scene.id === value.startImage)) throw new Error('startImage')
-      writeJsonAtomic(guhwooFile, value)
-      const catalog = readCatalog()
-      const index = catalog.roles.findIndex((role) => role.id === catalog.activeId)
-      if (index >= 0) {
-        catalog.roles[index] = { ...catalog.roles[index], ...characterOf(value) }
-        writeCatalog(catalog)
-      }
+      writeJsonAtomic(toolsFile, { ...characterOf(value), extraRtmpUrls: value.extraRtmpUrls })
+      writeAccount({
+        ...loadAccount(),
+        apiKey: value.apiKey,
+        ingestHost: value.ingestHost,
+        ingestPort: value.ingestPort,
+        streamKey: value.streamKey,
+        extraRtmpUrls: loadAccount().extraRtmpUrls || [],
+      })
       return this.adminGuhwoo()
     },
+    loadTms() {
+      return loadTms()
+    },
+    adminTms() {
+      const value = loadTms()
+      return {
+        enabled: value.enabled,
+        secretId: value.secretId,
+        secretKeyMask: maskApiKey(value.secretKey),
+        bizType: value.bizType,
+        region: value.region,
+      }
+    },
+    saveTms(input) {
+      const current = loadTms()
+      const next = {
+        enabled: input?.enabled === true,
+        secretId: text(input?.secretId),
+        secretKey: text(input?.secretKey) || current.secretKey,
+        bizType: text(input?.bizType),
+        region: text(input?.region) || 'ap-guangzhou',
+      }
+      if (next.enabled) {
+        if (!next.secretId) throw new Error('请填写 SecretId')
+        if (!next.secretKey) throw new Error('请填写 SecretKey')
+        if (!next.bizType) throw new Error('请填写 BizType')
+      }
+      writeJsonAtomic(tmsFile, next)
+      return this.adminTms()
+    },
+    tmsReady() {
+      const value = loadTms()
+      return value.enabled === true && Boolean(value.secretId && value.secretKey && value.bizType)
+    },
+    saveAccountKeys(input) {
+      const account = loadAccount()
+      if (text(input?.apiKey)) account.apiKey = text(input.apiKey)
+      if (text(input?.testApiKey)) account.testApiKey = text(input.testApiKey)
+      if (!account.testStreamKey) account.testStreamKey = randomBytes(9).toString('hex')
+      writeAccount(account)
+      return this.adminAccountKeys()
+    },
+    adminAccountKeys() {
+      const account = loadAccount()
+      return { apiKeyMask: maskApiKey(account.apiKey), testApiKeyMask: maskApiKey(account.testApiKey) }
+    },
+    loadAccount() {
+      return loadAccount()
+    },
+    roleTestConfig(roleId) {
+      const account = loadAccount()
+      if (!account.testApiKey) throw new Error('请先在基础里保存测试 key')
+      const role = persistCharacterFaces(readCatalog()).roles.find((item) => item.id === roleId)
+      if (!role) throw new Error('请先保存角色')
+      const character = characterOf(role)
+      if (!coverUrl(character.image)) throw new Error('请填写形象图片')
+      if (!character.description) throw new Error('请填写外貌')
+      if (!character.voice) throw new Error('请填写声音')
+      if (character.gender !== '男' && character.gender !== '女') throw new Error('请选择性别')
+      if ((character.brain || 'hosted') !== 'none' && !character.persona) throw new Error('请填写人设')
+      if (!account.testStreamKey) {
+        account.testStreamKey = randomBytes(9).toString('hex')
+        writeAccount(account)
+      }
+      const scenes = liveScenesFromFaces(role.faces || [])
+      return {
+        ...accountBasics(account),
+        apiKey: account.testApiKey,
+        streamKey: account.testStreamKey,
+        ...character,
+        scenes: scenes.scenes,
+        startImage: '',
+        faceRules: {
+          autoSwitch: role.autoSwitch !== false,
+          autoSwitchCooldown: cooldownValue(role.autoSwitchCooldown),
+          voiceSource: role.voiceSource || 'platform',
+          faces: role.faces || [],
+        },
+      }
+    },
     listRoles() {
-      return presentRoles(ensureCatalog())
+      return presentRoles(persistCharacterFaces(ensureCatalog()))
     },
     createRole() {
-      const catalog = ensureCatalog()
+      const catalog = persistCharacterFaces(ensureCatalog())
       catalog.roles.push({
         id: randomBytes(6).toString('hex'),
         ...blankCharacter(),
@@ -489,7 +823,7 @@ export function createConfigStore({ dataDir, projectRoot }) {
       const source = catalog.roles.find((role) => role.id === id)
       if (!source) throw new Error('role')
       catalog.roles.push({
-        ...source,
+        ...structuredClone(source),
         id: randomBytes(6).toString('hex'),
         hostName: copyName(source.hostName),
         published: false,
@@ -503,12 +837,12 @@ export function createConfigStore({ dataDir, projectRoot }) {
       catalog.roles = catalog.roles.filter((role) => role.id !== id)
       if (catalog.activeId === id) catalog.activeId = null
       writeCatalog(catalog)
+      dropUnpublishedPlans()
       if (catalog.activeId) syncActiveAccount(catalog)
-      else writeJsonAtomic(guhwooFile, { ...loadAccount(), ...blankCharacter() })
       return presentRoles(catalog)
     },
     roleDetail(id) {
-      const catalog = ensureCatalog()
+      const catalog = persistCharacterFaces(ensureCatalog())
       const role = catalog.roles.find((item) => item.id === id)
       if (!role) throw new Error('role')
       const account = loadAccount()
@@ -526,6 +860,14 @@ export function createConfigStore({ dataDir, projectRoot }) {
         rtmpUrl: readyHost ? buildRtmpUrl(account.ingestHost, account.streamKey, account.ingestPort || 1935) : null,
       }
     },
+    faceImage(roleId, faceId) {
+      const catalog = ensureCatalog()
+      const role = catalog.roles.find((item) => item.id === roleId)
+      if (!role) throw new Error('role')
+      const face = (Array.isArray(role.faces) ? role.faces : []).find((item) => item.id === faceId)
+      if (!face || !text(face.image)) throw Object.assign(new Error('not found'), { status: 404 })
+      return face.image
+    },
     saveRole(id, input) {
       const catalog = ensureCatalog()
       const index = catalog.roles.findIndex((role) => role.id === id)
@@ -534,17 +876,24 @@ export function createConfigStore({ dataDir, projectRoot }) {
       const active = input?.active === true
       if (active && !published) throw new Error('published')
       const character = applyCharacter(catalog.roles[index], input, published)
-      const profile = applyProfile(catalog.roles[index], input)
+      const profile = applyProfile(catalog.roles[index], input, id)
+      if (published && profile.gender !== '男' && profile.gender !== '女') throw new Error('请选择性别')
       if (profile.personaLook) {
         character.description = [...profile.personaLook].slice(0, 300).join('')
         character.persona = [...profile.personaLook].slice(0, 500).join('')
       }
-      if (profile.openingVoice) character.voice = [...profile.openingVoice].slice(0, 200).join('')
+      const pictured = ensureCharacterFace({ ...catalog.roles[index], ...character, ...profile }, catalog.roles[index].faces)
+      character.image = pictured.image
+      profile.faces = pictured.faces
+      if (published && !character.image) throw new Error('请填写形象图片')
       const account = loadAccount()
       if (text(input?.apiKey)) account.apiKey = text(input.apiKey)
       if (input && Object.prototype.hasOwnProperty.call(input, 'ingestHost')) {
         account.ingestHost = text(input.ingestHost)
         if (!validIngestHost(account.ingestHost)) throw new Error('ingestHost')
+      }
+      if (input && Object.prototype.hasOwnProperty.call(input, 'ingestPort')) {
+        account.ingestPort = ingestPortValue(input.ingestPort, account.ingestPort || 1935)
       }
       if (input && Object.prototype.hasOwnProperty.call(input, 'extraRtmpUrls')) account.extraRtmpUrls = normalizeRtmpUrls(input.extraRtmpUrls)
       if (!account.streamKey) account.streamKey = randomBytes(9).toString('hex')
@@ -552,9 +901,8 @@ export function createConfigStore({ dataDir, projectRoot }) {
       if (active) catalog.activeId = id
       else if (catalog.activeId === id) catalog.activeId = null
       writeCatalog(catalog)
-      writeJsonAtomic(guhwooFile, account)
-      if (catalog.activeId) syncActiveAccount(catalog)
-      else writeJsonAtomic(guhwooFile, { ...loadAccount(), ...blankCharacter() })
+      writeAccount(account)
+      dropUnpublishedPlans()
       return presentRoles(catalog)
     },
     loadSchedule() {
@@ -564,9 +912,15 @@ export function createConfigStore({ dataDir, projectRoot }) {
       const replayUrl = httpsUrl(text(value.replayUrl)) ? text(value.replayUrl) : ''
       const slots = readSlots(value.slots)
       const virtualOnline = virtualOnlineCount(value.virtualOnline, false)
-      return { enabled: value.enabled === true, startTime, endTime, replayUrl, saveVideo: value.saveVideo === true, slots, virtualOnline }
+      const timezone = validTimeZone(text(value.timezone)) ? text(value.timezone) : emptySchedule.timezone
+      const plans = readPublishedPlans(value.plans, ensureCatalog())
+      const pausedUntil = Number.isFinite(Date.parse(value.pausedUntil)) ? new Date(value.pausedUntil).toISOString() : null
+      const tempLive = value.tempLive && typeof value.tempLive === 'object' ? value.tempLive : null
+      const skipMarks = Array.isArray(value.skipMarks) ? value.skipMarks.filter((mark) => mark?.planId && mark?.date) : []
+      return { enabled: value.enabled === true, startTime, endTime, replayUrl, saveVideo: value.saveVideo === true, slots, virtualOnline, timezone, plans, pausedUntil, manualHold: value.manualHold === true, tempLive, skipMarks }
     },
     saveSchedule(input) {
+      const existing = this.loadSchedule()
       const startTime = text(input?.startTime)
       const endTime = text(input?.endTime)
       const replayUrl = text(input?.replayUrl)
@@ -576,9 +930,113 @@ export function createConfigStore({ dataDir, projectRoot }) {
       if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(endTime)) throw new Error('关播时间不正确')
       if (startTime === endTime) throw new Error('开播时间和关播时间不能相同')
       if (replayUrl && !httpsUrl(replayUrl)) throw new Error('回放地址必须是 https')
-      const value = { enabled: input?.enabled === true, startTime, endTime, replayUrl, saveVideo: input?.saveVideo === true, slots, virtualOnline }
+      const timezone = input?.timezone === undefined ? existing.timezone : text(input.timezone)
+      if (!validTimeZone(timezone)) throw new Error('时区不正确')
+      const catalog = readCatalog()
+      const published = catalog.roles.filter((role) => role.published === true)
+      const publishedIds = new Set(published.map((role) => role.id))
+      const submitted = input?.plans === undefined ? existing.plans : input.plans
+      const plans = submitted == null || submitted === ''
+        ? []
+        : normalizePlans(
+          Array.isArray(submitted) ? submitted.filter((item) => publishedIds.has(String(item?.roleId || '').trim())) : submitted,
+          {
+            names: Object.fromEntries(published.map((role) => [role.id, role.hostName || '未命名'])),
+            publishedIds,
+          },
+        )
+      let pausedUntil = existing.pausedUntil
+      let manualHold = input?.manualHold === undefined ? existing.manualHold === true : input.manualHold === true
+      if (input?.pausedUntil === null) pausedUntil = null
+      else if (typeof input?.pausedUntil === 'string') {
+        if (!Number.isFinite(Date.parse(input.pausedUntil))) throw new Error('暂停时间不正确')
+        pausedUntil = new Date(input.pausedUntil).toISOString()
+      }
+      let tempLive = input?.tempLive === undefined ? existing.tempLive : input.tempLive
+      let skipMarks = input?.skipMarks === undefined ? existing.skipMarks : input.skipMarks
+      if (input?.pauseCurrent === true) {
+        const current = now()
+        const override = activeOverride({ tempLive, timezone }, current)
+        if (override) tempLive = { ...override, stopped: true }
+        pausedUntil = planWindowEnd(currentPlan({ plans, timezone, skipMarks }, current), current, timezone)?.toISOString() || null
+      }
+      const value = { enabled: input?.enabled === true, startTime, endTime, replayUrl, saveVideo: input?.saveVideo === true, slots, virtualOnline, timezone, plans, pausedUntil, manualHold, tempLive, skipMarks }
       writeJsonAtomic(scheduleFile, value)
       return value
+    },
+    saveTempLive(input) {
+      const existing = this.loadSchedule()
+      const source = input?.source === 'tools' ? 'tools' : input?.source === 'role' ? 'role' : ''
+      const startAt = text(input?.startAt)
+      const endAt = text(input?.endAt)
+      const start = parseDateTime(startAt)
+      const end = parseDateTime(endAt)
+      if (!source || !start || !end) throw new Error('开播时间不正确')
+      const zone = existing.timezone
+      const parts = zonedParts(now(), zone)
+      const currentKey = `${parts.date}T${String(Math.floor(parts.minutes / 60)).padStart(2, '0')}:${String(parts.minutes % 60).padStart(2, '0')}`
+      if (startAt < currentKey) throw new Error('开始时间不能早于现在')
+      if (endAt <= startAt) throw new Error('结束时间须晚于开始')
+      const roleId = text(input?.roleId)
+      if (source === 'role') {
+        const role = readCatalog().roles.find((item) => item.id === roleId)
+        if (!role || role.published !== true) throw new Error('请选择已发布角色')
+      } else if (!guhwooReady(loadToolsGuhwoo())) {
+        throw new Error('请先在管理后台完成 Guhwoo 配置')
+      }
+      const names = Object.fromEntries(readCatalog().roles.map((role) => [role.id, role.hostName || '未命名']))
+      const conflicts = overrideConflicts(existing.plans, startAt, endAt, zone, names)
+      if (conflicts.length && input?.confirmConflicts !== true) {
+        throw Object.assign(new Error('排期冲突'), { status: 409, conflicts })
+      }
+      const skipMarks = [...existing.skipMarks]
+      for (const conflict of conflicts) {
+        if (!skipMarks.some((mark) => mark.planId === conflict.planId && mark.date === conflict.date)) {
+          skipMarks.push({ planId: conflict.planId, date: conflict.date })
+        }
+      }
+      const tempLive = { source, roleId: source === 'role' ? roleId : '', startAt, endAt, stopped: false }
+      return this.saveSchedule({ ...existing, tempLive, skipMarks, manualHold: false, pausedUntil: null })
+    },
+    liveSource() {
+      const schedule = this.loadSchedule()
+      return activeOverride(schedule, now())?.source === 'tools' ? 'tools' : 'role'
+    },
+    liveFaceRules() {
+      const catalog = persistCharacterFaces(ensureCatalog())
+      const role = catalog.roles.find((item) => item.id === catalog.activeId)
+      if (!role) return { autoSwitch: true, autoSwitchCooldown: 2, voiceSource: 'platform', faces: [] }
+      return {
+        autoSwitch: role.autoSwitch !== false,
+        autoSwitchCooldown: cooldownValue(role.autoSwitchCooldown),
+        voiceSource: role.voiceSource || 'platform',
+        faces: role.faces || [],
+      }
+    },
+    prepareLiveScenes() {
+      const catalog = persistCharacterFaces(ensureCatalog())
+      const role = catalog.roles.find((item) => item.id === catalog.activeId)
+      if (!role) return { scenes: [], startImage: '' }
+      if (!coverUrl(role.image)) throw new Error('请填写形象图片')
+      const prepared = liveScenesFromFaces(role.faces || [])
+      const previous = JSON.stringify(role.faces || [])
+      if (previous !== JSON.stringify(prepared.faces)) {
+        role.faces = prepared.faces
+        writeCatalog(catalog)
+      }
+      return { scenes: prepared.scenes, startImage: prepared.startImage }
+    },
+    activeRoleId() {
+      return readCatalog().activeId || ''
+    },
+    activateRole(id) {
+      const catalog = readCatalog()
+      const role = catalog.roles.find((item) => item.id === id)
+      if (!role || role.published !== true) return false
+      catalog.activeId = id
+      writeCatalog(catalog)
+      syncActiveAccount(catalog)
+      return true
     },
     beginBroadcast(now = new Date()) {
       if (openBroadcast) return

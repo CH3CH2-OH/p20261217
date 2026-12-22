@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createConfigStore } from '../src/configStore.js'
 import { createApp, listen } from '../src/http.js'
-import { createBroadcastScheduler, formatNextStart, inBroadcastWindow, nextBroadcastStart, scheduleAction } from '../src/broadcastSchedule.js'
+import { createBroadcastScheduler, currentPlan, formatNextStart, inBroadcastWindow, nextBroadcastStart, normalizePlans, overrideConflicts, scheduleAction } from '../src/broadcastSchedule.js'
 
 const morning = new Date(2026, 11, 18, 10, 15)
 const evening = new Date(2026, 11, 18, 22, 30)
@@ -110,7 +110,7 @@ test('off-air lobby lists records and omits an empty replay', async () => {
   assert.equal((await rejected.json()).error, '回放地址必须是 https')
 })
 
-test('schedule settings require the admin token and reject an empty window', async () => {
+test('schedule settings reject an empty window', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
   const base = await listen(createApp({
@@ -120,8 +120,8 @@ test('schedule settings require the admin token and reject an empty window', asy
     room: { getState: () => ({ status: 'idle' }) },
     voices: async () => [],
   }))
-  const denied = await fetch(base + '/api/admin/schedule')
-  assert.equal(denied.status, 401)
+  const opened = await fetch(base + '/api/admin/schedule')
+  assert.equal(opened.status, 200)
   const later = new Date(Date.now() + 2 * 60 * 60 * 1000)
   const after = new Date(later.getTime() + 10 * 60 * 1000)
   const clock = (date) => `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
@@ -142,4 +142,150 @@ test('schedule settings require the admin token and reject an empty window', asy
   })
   assert.equal(rejected.status, 400)
   assert.equal((await rejected.json()).error, '开播时间和关播时间不能相同')
+})
+
+test('weekly and overnight plans follow the room timezone and pause after a manual stop', () => {
+  const plans = normalizePlans([
+    { id: 'tavern', kind: 'weekly', roleId: 'host', weekdays: [3, 5], startTime: '19:00', endTime: '21:00', enabled: true },
+    { id: 'late', kind: 'once', roleId: 'lin', date: '2026-12-24', startTime: '22:00', endTime: '02:00', endsNextDay: true, enabled: true },
+  ])
+  const schedule = { plans, timezone: 'Asia/Shanghai' }
+  const wednesday = new Date('2026-12-16T11:30:00Z')
+  const tuesday = new Date('2026-12-15T11:30:00Z')
+  const afterMidnight = new Date('2026-12-24T17:30:00Z')
+  assert.equal(currentPlan(schedule, wednesday)?.id, 'tavern')
+  assert.equal(currentPlan(schedule, tuesday), null)
+  assert.equal(currentPlan(schedule, afterMidnight)?.id, 'late')
+  assert.equal(scheduleAction({ ...schedule, status: 'idle', now: wednesday }), 'start')
+  assert.equal(scheduleAction({ ...schedule, status: 'idle', now: wednesday, pausedUntil: '2026-12-16T13:00:00.000Z' }), 'none')
+  assert.equal(scheduleAction({ ...schedule, status: 'live', now: tuesday }), 'stop')
+  assert.equal(scheduleAction({ ...schedule, status: 'live', now: tuesday, manualHold: true }), 'none')
+  assert.equal(formatNextStart(nextBroadcastStart(schedule, tuesday), 'Asia/Shanghai'), '2026/12/16 19:00')
+})
+
+test('overlapping plans name the other role and a basic save keeps the room plans', async () => {
+  assert.throws(
+    () => normalizePlans([
+      { id: 'linplan', kind: 'weekly', roleId: 'lin', weekdays: [3], startTime: '20:00', endTime: '22:00', enabled: true },
+      { id: 'hostplan', kind: 'weekly', roleId: 'host', weekdays: [3], startTime: '21:00', endTime: '23:00', enabled: true },
+    ], { names: { lin: '月下酒馆 · 琳' } }),
+    /与「月下酒馆 · 琳」周三 20:00-22:00 重叠/,
+  )
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const created = store.createRole()
+  const roleId = created.roles[created.roles.length - 1].id
+  store.saveRole(roleId, { hostName: '酒馆主人', image: 'https://example.com/host.png', gender: '女', published: true })
+  store.saveSchedule({
+    enabled: false,
+    startTime: '09:00',
+    endTime: '22:00',
+    timezone: 'Asia/Shanghai',
+    plans: [{ id: 'tavern', kind: 'weekly', roleId, weekdays: [1, 3, 5], startTime: '19:00', endTime: '21:00', enabled: true }],
+  })
+  store.saveSchedule({ enabled: true, startTime: '09:00', endTime: '22:00', replayUrl: '' })
+  const kept = store.loadSchedule()
+  assert.equal(kept.plans[0].id, 'tavern')
+  assert.equal(kept.timezone, 'Asia/Shanghai')
+  assert.equal(kept.enabled, true)
+})
+
+test('a leftover plan for a deleted role does not block saving another published role', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const first = store.createRole().roles.at(-1).id
+  store.saveRole(first, { hostName: '豆包', image: 'https://example.com/doubao.png', gender: '女', published: true })
+  const second = store.createRole().roles.at(-1).id
+  store.saveRole(second, { hostName: '豆包2', image: 'https://example.com/doubao2.png', gender: '女', published: true })
+  store.saveSchedule({
+    enabled: false,
+    startTime: '09:00',
+    endTime: '22:00',
+    timezone: 'Asia/Shanghai',
+    plans: [
+      { id: 'keepdoubao', kind: 'once', roleId: first, date: '2026-12-21', weekdays: [], startTime: '21:00', endTime: '22:00', enabled: true },
+      { id: 'olddoubao2', kind: 'weekly', roleId: second, date: '', weekdays: [1, 2, 3, 4, 5, 6, 7], startTime: '19:00', endTime: '21:00', enabled: true },
+    ],
+  })
+  store.deleteRole(second)
+  assert.deepEqual(store.loadSchedule().plans.map((plan) => plan.id), ['keepdoubao'])
+  const saved = store.saveSchedule({
+    enabled: false,
+    startTime: '09:00',
+    endTime: '22:00',
+    timezone: 'Asia/Shanghai',
+    plans: [
+      { id: 'keepdoubao', kind: 'once', roleId: first, date: '2026-12-21', weekdays: [], startTime: '21:00', endTime: '22:00', enabled: true },
+      { id: 'olddoubao2', kind: 'weekly', roleId: second, date: '', weekdays: [1, 2, 3, 4, 5, 6, 7], startTime: '19:00', endTime: '21:00', enabled: true },
+    ],
+    manualHold: true,
+  })
+  assert.deepEqual(saved.plans.map((plan) => plan.id), ['keepdoubao'])
+  assert.equal(store.activateRole(first), true)
+})
+
+test('an overlapping leftover plan for a deleted role does not hide published plans', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const dataDir = path.join(root, 'data')
+  const store = createConfigStore({ dataDir, projectRoot: root })
+  const first = store.createRole().roles.at(-1).id
+  store.saveRole(first, { hostName: '豆包', image: 'https://example.com/doubao.png', gender: '女', published: true })
+  store.saveSchedule({
+    enabled: false,
+    startTime: '09:00',
+    endTime: '22:00',
+    timezone: 'Asia/Shanghai',
+    plans: [
+      { id: 'keepdoubao', kind: 'once', roleId: first, date: '2026-12-21', weekdays: [], startTime: '19:00', endTime: '21:00', enabled: true },
+    ],
+  })
+  const file = path.join(dataDir, 'schedule.json')
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+  raw.plans.push({ id: 'olddoubao2', kind: 'weekly', roleId: 'd1ad72abe87b', date: '', weekdays: [1, 2, 3, 4, 5, 6, 7], startTime: '19:00', endTime: '21:00', enabled: true })
+  fs.writeFileSync(file, JSON.stringify(raw))
+  assert.deepEqual(store.loadSchedule().plans.map((plan) => plan.id), ['keepdoubao'])
+})
+
+test('a temporary slot lists overlapped plans and skips only that date', () => {
+  const plans = normalizePlans([
+    { id: 'hosta', kind: 'weekly', roleId: 'rolea', weekdays: [1], startTime: '08:00', endTime: '10:00', enabled: true },
+    { id: 'hostb', kind: 'weekly', roleId: 'roleb', weekdays: [1], startTime: '10:00', endTime: '12:00', enabled: true },
+  ])
+  const names = { rolea: '主播A', roleb: '主播B' }
+  const conflicts = overrideConflicts(plans, '2026-12-21T09:00', '2026-12-21T10:00', 'Asia/Shanghai', names)
+  assert.deepEqual(conflicts.map((item) => item.planId), ['hosta'])
+  const later = overrideConflicts(plans, '2026-12-21T09:00', '2026-12-21T11:00', 'Asia/Shanghai', names)
+  assert.deepEqual(later.map((item) => item.planId), ['hosta', 'hostb'])
+  const schedule = {
+    plans,
+    timezone: 'Asia/Shanghai',
+    skipMarks: [{ planId: 'hosta', date: '2026-12-21' }],
+  }
+  assert.equal(currentPlan(schedule, new Date('2026-12-21T01:30:00Z')), null)
+  assert.equal(currentPlan(schedule, new Date('2026-12-28T01:30:00Z'))?.id, 'hosta')
+})
+
+test('plans record replay only when the flag is true', () => {
+  const [closed, opened] = normalizePlans([
+    { id: 'plana', kind: 'once', roleId: 'roleA', date: '2026-12-22', startTime: '19:00', endTime: '21:00', enabled: true },
+    { id: 'planb', kind: 'weekly', roleId: 'roleA', weekdays: [1], startTime: '19:00', endTime: '21:00', enabled: true, recordReplay: true },
+  ])
+  assert.equal(closed.recordReplay, false)
+  assert.equal(opened.recordReplay, true)
+})
+
+test('scheduler starts a due override and does not restart a skipped plan', () => {
+  const override = { source: 'role', roleId: 'rolec', startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00' }
+  const schedule = {
+    plans: normalizePlans([{ id: 'hosta', kind: 'weekly', roleId: 'rolea', weekdays: [1], startTime: '08:00', endTime: '10:00', enabled: true }]),
+    timezone: 'Asia/Shanghai',
+    tempLive: override,
+    skipMarks: [{ planId: 'hosta', date: '2026-12-21' }],
+  }
+  const during = new Date('2026-12-21T01:30:00Z')
+  assert.equal(scheduleAction({ ...schedule, status: 'idle', now: during }), 'start')
+  assert.equal(scheduleAction({ ...schedule, status: 'live', now: during }), 'none')
+  const after = new Date('2026-12-21T02:00:00Z')
+  assert.equal(scheduleAction({ ...schedule, status: 'live', now: after }), 'stop')
+  assert.equal(scheduleAction({ ...schedule, status: 'idle', now: after }), 'none')
 })

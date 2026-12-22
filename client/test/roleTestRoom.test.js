@@ -1,0 +1,109 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+
+test('role test room uses the private stream and never charges', () => {
+  const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  assert.match(source, /\/api\/products/)
+  assert.match(source, /\/api\/admin\/role-test/)
+  assert.match(source, /测试充值完成/)
+  assert.match(source, /0 KK币|diamondLabel\(0\)/)
+  assert.match(source, /giftCaption/)
+  assert.match(source, /测试/)
+  assert.match(source, /420/)
+  assert.equal(source.includes('/api/live'), false)
+  assert.equal(source.includes('/media/live.flv'), false)
+  assert.equal(source.includes('/api/gifts'), false)
+  assert.equal(source.includes('/api/funloom/wallet'), false)
+  assert.equal(source.includes('/api/funloom/recharge'), false)
+  assert.equal(source.includes('openCheckoutUrl'), false)
+  assert.equal(source.includes('WebSocket'), false)
+})
+
+test('admin starts the scaled watch room instead of the old tier select', () => {
+  const source = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  assert.match(source, /startRoleTestRoom/)
+  assert.match(source, /stopRoleTestRoom/)
+  assert.match(source, /fitRolePhone/)
+  assert.equal(source.includes('#role-test-tier'), false)
+  assert.equal(source.includes('#role-test-chat'), false)
+})
+
+test('admin measures the phone after the editor is visible', () => {
+  const source = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const open = source.slice(source.indexOf('async function openRole'), source.indexOf('function roleSnapshot'))
+  const shown = open.indexOf('showRoleEditor()')
+  const painted = open.lastIndexOf('paintPhone()')
+  assert.equal(shown >= 0, true)
+  assert.equal(painted > shown, true)
+})
+
+test('phone scale waits until the frame has a real width', () => {
+  const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  assert.match(source, /if\s*\(\s*!target\.clientWidth\s*\)\s*return/)
+  assert.match(source, /ResizeObserver/)
+})
+
+test('starting the selected role stops another role test instead of opening a second live', () => {
+  const source = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const restore = source.slice(source.indexOf('function roleTestIsThisRole'), source.indexOf('function roleSnapshot'))
+  const start = source.slice(source.indexOf('async function startRoleTest'), source.indexOf('async function stopRoleTest'))
+  assert.match(restore, /roleId/)
+  assert.match(restore, /showRoleTestLive\(false\)/)
+  assert.match(start, /正在结束其他测试/)
+  assert.match(start, /roleTestIsThisRole/)
+})
+
+test('admin restores a running role test after reload', () => {
+  const source = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  assert.match(source, /roleTest\(\)|\/api\/admin\/role-test/)
+  assert.match(source, /showRoleTestLive\(true\)/)
+})
+
+test('clicking start test switches the button and shows SDK stages before the room', () => {
+  const admin = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const room = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  const start = admin.slice(admin.indexOf('async function startRoleTest'), admin.indexOf('async function stopRoleTest'))
+  assert.match(admin, /停止测试/)
+  assert.match(start, /showRoleTestStarting/)
+  assert.match(start, /pollRoleTestStages|roleTest\(\)|\/api\/admin\/role-test/)
+  assert.match(admin, /showRoleTestProgress|role-test-progress/)
+  assert.match(admin, /roleTest\(\)|\/api\/admin\/role-test/)
+  assert.match(room, /正在加载画面/)
+  assert.match(room, /onPlaying/)
+  assert.match(room, /测试画面已结束|画面加载超时/)
+  const reveal = room.slice(room.indexOf('export async function startRoleTestRoom'), room.indexOf('export function stopRoleTestRoom'))
+  assert.equal(reveal.indexOf('onPlaying') < reveal.indexOf("classList.add('is-live')") || reveal.includes('is-live'), true)
+  assert.match(reveal, /正在加载画面/)
+})
+
+test('leaving the role test page for 5 seconds stops the private live', () => {
+  const source = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  assert.match(source, /visibilitychange/)
+  assert.match(source, /5000/)
+  assert.match(source, /stopRoleTest/)
+  assert.match(source, /roleEditor\.hidden|panel-roles|panelRoles/)
+})
+
+test('a chosen role-test danmaku tier stays after send and only the picked chip reopens the sheet', () => {
+  const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  const post = source.slice(source.indexOf('async function postChat'), source.indexOf('export async function startRoleTestRoom'))
+  const submit = source.slice(source.indexOf("chat.addEventListener('submit'"), source.indexOf("tierGrid.addEventListener('click'"))
+  const change = source.slice(source.indexOf("document.querySelector('#rt-change-tier')"), source.indexOf("document.querySelector('#rt-charge-cancel')"))
+  assert.equal(post.includes('tierChosen = false'), false)
+  assert.equal(post.includes('selected = null'), false)
+  assert.match(post, /input\.value = ''/)
+  assert.match(post, /syncSendLabel\(\)/)
+  assert.match(submit, /if \(!tierChosen\)/)
+  assert.match(submit, /tierSheet\.hidden = false/)
+  assert.match(change, /tierSheet\.hidden = false/)
+})
+
+test('starting a role test clears previous danmaku, public chat, and the host caption', () => {
+  const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  const start = source.slice(source.indexOf('export async function startRoleTestRoom'), source.indexOf('export function stopRoleTestRoom'))
+  assert.match(start, /screenList\.replaceChildren\(\)/)
+  assert.match(start, /track\.replaceChildren\(\)/)
+  assert.match(start, /caption\.hidden = true/)
+  assert.match(start, /正在加载画面/)
+})

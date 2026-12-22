@@ -2,12 +2,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { readJson, writeJsonAtomic } from './atomicJson.js'
 
+const VIDEO_EXT = new Set(['.flv', '.mp4', '.webm', '.mov'])
+
 function walk(dir, root, files) {
   if (!fs.existsSync(dir)) return
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name)
     if (entry.isDirectory()) walk(full, root, files)
-    else if (entry.isFile() && entry.name.endsWith('.flv')) {
+    else if (entry.isFile() && VIDEO_EXT.has(path.extname(entry.name).toLowerCase())) {
       files.push(path.relative(root, full).split(path.sep).join('/'))
     }
   }
@@ -15,6 +17,12 @@ function walk(dir, root, files) {
 
 function httpError(status, message) {
   return Object.assign(new Error(message), { status })
+}
+
+function roleParts(id) {
+  const match = /^roles\/([^/]+)\/([^/]+)$/.exec(id)
+  if (!match) return null
+  return { roleId: match[1], name: match[2] }
 }
 
 export function createRecordingCatalog({ recordDir, choicesFile }) {
@@ -33,6 +41,73 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       if (typeof title === 'string' && title) clean[id] = title
     }
     writeJsonAtomic(choicesFile, { shown: [...shown], titles: clean })
+  }
+
+  function roleIndexPath(roleId) {
+    return path.join(root, 'roles', roleId, 'index.json')
+  }
+
+  function readRoleIndex(roleId) {
+    const value = readJson(roleIndexPath(roleId), { items: {} })
+    return value.items && typeof value.items === 'object' ? value.items : {}
+  }
+
+  function writeRoleIndex(roleId, items) {
+    fs.mkdirSync(path.join(root, 'roles', roleId), { recursive: true })
+    writeJsonAtomic(roleIndexPath(roleId), { items })
+  }
+
+  function mp4Seconds(full) {
+    try {
+      const stat = fs.statSync(full)
+      if (stat.size < 32) return 0
+      const fd = fs.openSync(full, 'r')
+      try {
+        const scan = (start, end) => {
+          let offset = start
+          while (offset + 8 <= end) {
+            const header = Buffer.alloc(8)
+            if (fs.readSync(fd, header, 0, 8, offset) < 8) return 0
+            let size = header.readUInt32BE(0)
+            const type = header.toString('ascii', 4, 8)
+            let headerSize = 8
+            if (size === 1) {
+              const large = Buffer.alloc(8)
+              if (fs.readSync(fd, large, 0, 8, offset + 8) < 8) return 0
+              size = Number(large.readBigUInt64BE(0))
+              headerSize = 16
+            } else if (size === 0) {
+              size = end - offset
+            }
+            if (size < headerSize || offset + size > end) return 0
+            if (type === 'moov') {
+              const nested = scan(offset + headerSize, offset + size)
+              if (nested) return nested
+            }
+            if (type === 'mvhd') {
+              const body = Buffer.alloc(32)
+              if (fs.readSync(fd, body, 0, 32, offset + headerSize) < 20) return 0
+              const version = body[0]
+              const timescale = version === 1 ? body.readUInt32BE(20) : body.readUInt32BE(12)
+              const duration = version === 1 ? Number(body.readBigUInt64BE(24)) : body.readUInt32BE(16)
+              if (!timescale) return 0
+              return Math.round(duration / timescale)
+            }
+            offset += size
+          }
+          return 0
+        }
+        return scan(0, stat.size)
+      } finally {
+        fs.closeSync(fd)
+      }
+    } catch {
+      return 0
+    }
+  }
+
+  function videoSeconds(full, ext) {
+    return ext.toLowerCase() === '.flv' ? flvSeconds(full) : ext.toLowerCase() === '.mp4' ? mp4Seconds(full) : 0
   }
 
   function flvSeconds(full) {
@@ -62,46 +137,107 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
   }
 
   function resolveSafe(id) {
-    if (typeof id !== 'string' || !id.endsWith('.flv') || id.includes('..') || id.startsWith('/') || id.includes('\\')) return null
+    if (typeof id !== 'string' || id.includes('..') || id.startsWith('/') || id.includes('\\')) return null
+    if (!VIDEO_EXT.has(path.extname(id).toLowerCase())) return null
     const full = path.resolve(root, ...id.split('/'))
     if (full !== root && !full.startsWith(root + path.sep)) return null
     return full
   }
 
-  function describe(id, shown, titles) {
+  function describe(id) {
     const full = resolveSafe(id)
     const stat = fs.statSync(full)
-    const stamp = Number(path.basename(id, '.flv'))
-    const title = typeof titles[id] === 'string' ? titles[id] : ''
+    const ext = path.extname(id)
+    const stamp = Number(path.basename(id, ext))
+    const parts = roleParts(id)
+    if (parts) {
+      const item = readRoleIndex(parts.roleId)[parts.name] || {}
+      return {
+        id,
+        roleId: parts.roleId,
+        group: 'role',
+        source: item.source === 'upload' ? 'upload' : 'record',
+        startedAt: typeof item.startedAt === 'string' && item.startedAt
+          ? item.startedAt
+          : (Number.isFinite(stamp) && stamp > 0 ? new Date(stamp).toISOString() : stat.mtime.toISOString()),
+        size: stat.size,
+        seconds: videoSeconds(full, ext),
+        title: typeof item.title === 'string' ? item.title : '',
+        shown: item.shown === true,
+      }
+    }
+    const saved = choices()
     return {
       id,
+      roleId: '',
+      group: 'uncategorized',
+      source: 'record',
       startedAt: Number.isFinite(stamp) && stamp > 0 ? new Date(stamp).toISOString() : stat.mtime.toISOString(),
       size: stat.size,
-      seconds: flvSeconds(full),
-      title,
-      shown: shown.has(id),
+      seconds: videoSeconds(full, path.extname(id)),
+      title: typeof saved.titles[id] === 'string' ? saved.titles[id] : '',
+      shown: saved.shown.has(id),
     }
+  }
+
+  function listed() {
+    const files = []
+    walk(root, root, files)
+    return files.map((id) => describe(id)).sort((left, right) => right.startedAt.localeCompare(left.startedAt))
+  }
+
+  function requireFile(id) {
+    const full = resolveSafe(id)
+    if (!full || !fs.existsSync(full)) throw httpError(404, '没有这个录像')
+    return full
   }
 
   return {
     list() {
-      const files = []
-      walk(root, root, files)
-      const saved = choices()
-      return files.map((id) => describe(id, saved.shown, saved.titles)).sort((left, right) => right.startedAt.localeCompare(left.startedAt))
+      return listed()
     },
-    publicReplays() {
-      return this.list().filter((item) => item.shown).map((item) => ({
+    listRole(roleId) {
+      const id = typeof roleId === 'string' ? roleId : ''
+      if (!id || id.includes('..') || id.includes('/') || id.includes('\\')) return []
+      const files = []
+      walk(path.join(root, 'roles', id), root, files)
+      return files.map((item) => describe(item)).sort((left, right) => right.startedAt.localeCompare(left.startedAt))
+    },
+    library(roles) {
+      const known = Array.isArray(roles) ? roles : []
+      const knownIds = new Set(known.map((role) => role.id))
+      const items = listed()
+      const groups = []
+      for (const role of known) {
+        const recordings = items.filter((item) => item.roleId === role.id)
+        if (recordings.length) groups.push({ id: role.id, name: role.name, kind: 'role', recordings })
+      }
+      const deleted = items.filter((item) => item.roleId && !knownIds.has(item.roleId)).map((item) => ({ ...item, group: 'deleted' }))
+      if (deleted.length) groups.push({ id: 'deleted', name: '已删除角色', kind: 'deleted', recordings: deleted })
+      const leftover = items.filter((item) => item.group === 'uncategorized')
+      if (leftover.length) groups.push({ id: 'uncategorized', name: '未分类', kind: 'uncategorized', recordings: leftover })
+      return { groups }
+    },
+    publicReplays(roleId) {
+      const items = roleId ? this.listRole(roleId) : []
+      return items.filter((item) => item.shown).map((item) => ({
         id: item.id,
         url: `/media/recordings/${encodeURIComponent(item.id)}`,
         startedAt: item.startedAt,
         title: item.title,
         seconds: item.seconds,
+        kind: item.id.toLowerCase().endsWith('.flv') ? 'flv' : 'file',
       }))
     },
     setShown(id, shown) {
-      const full = resolveSafe(id)
-      if (!full || !fs.existsSync(full)) throw httpError(404, '没有这个录像')
+      requireFile(id)
+      const parts = roleParts(id)
+      if (parts) {
+        const items = readRoleIndex(parts.roleId)
+        items[parts.name] = { ...(items[parts.name] || {}), shown: shown === true, source: items[parts.name]?.source === 'upload' ? 'upload' : 'record' }
+        writeRoleIndex(parts.roleId, items)
+        return this.list()
+      }
       const saved = choices()
       if (shown) saved.shown.add(id)
       else saved.shown.delete(id)
@@ -109,10 +245,16 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       return this.list()
     },
     setTitle(id, title) {
-      const full = resolveSafe(id)
-      if (!full || !fs.existsSync(full)) throw httpError(404, '没有这个录像')
+      requireFile(id)
       const value = typeof title === 'string' ? title.trim() : ''
       if ([...value].length > 32) throw httpError(400, '标题不能超过 32 个字')
+      const parts = roleParts(id)
+      if (parts) {
+        const items = readRoleIndex(parts.roleId)
+        items[parts.name] = { ...(items[parts.name] || {}), title: value, source: items[parts.name]?.source === 'upload' ? 'upload' : 'record' }
+        writeRoleIndex(parts.roleId, items)
+        return this.list()
+      }
       const saved = choices()
       if (value) saved.titles[id] = value
       else delete saved.titles[id]
@@ -120,12 +262,20 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       return this.list()
     },
     remove(id) {
-      const full = resolveSafe(id)
-      if (!full || !fs.existsSync(full)) throw httpError(404, '没有这个录像')
+      const full = requireFile(id)
+      const stat = fs.statSync(full)
+      if (id.startsWith('live/') && stat.size === 0) throw httpError(409, '录像正在使用，暂时不能删除')
       try {
         fs.rmSync(full)
       } catch {
         throw httpError(409, '录像正在使用，暂时不能删除')
+      }
+      const parts = roleParts(id)
+      if (parts) {
+        const items = readRoleIndex(parts.roleId)
+        delete items[parts.name]
+        writeRoleIndex(parts.roleId, items)
+        return this.list()
       }
       const saved = choices()
       saved.shown.delete(id)
@@ -133,10 +283,98 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       saveChoices(saved.shown, saved.titles)
       return this.list()
     },
-    fileForPublic(id) {
+    fileForPublic(id, roleId) {
       const full = resolveSafe(id)
-      if (!full || !fs.existsSync(full) || !choices().shown.has(id)) return null
+      if (!full || !fs.existsSync(full)) return null
+      const item = listed().find((entry) => entry.id === id)
+      if (!item || item.shown !== true) return null
+      if (!roleId || item.roleId !== roleId) return null
       return full
+    },
+    fileForAdmin(id) {
+      const full = resolveSafe(id)
+      if (!full || !fs.existsSync(full)) return null
+      return full
+    },
+    replaceId(fromId, toId) {
+      const from = resolveSafe(fromId)
+      const to = resolveSafe(toId)
+      if (!from || !to || !fs.existsSync(to)) throw httpError(404, '没有这个录像')
+      const fromParts = roleParts(fromId)
+      const toParts = roleParts(toId)
+      if (fromParts && toParts && fromParts.roleId === toParts.roleId) {
+        const items = readRoleIndex(fromParts.roleId)
+        items[toParts.name] = items[toParts.name] || items[fromParts.name] || {
+          title: '',
+          shown: false,
+          source: 'record',
+          startedAt: new Date().toISOString(),
+        }
+        delete items[fromParts.name]
+        writeRoleIndex(fromParts.roleId, items)
+        return this.list()
+      }
+      const saved = choices()
+      if (saved.shown.has(fromId)) {
+        saved.shown.delete(fromId)
+        saved.shown.add(toId)
+      }
+      if (typeof saved.titles[fromId] === 'string') {
+        saved.titles[toId] = saved.titles[fromId]
+        delete saved.titles[fromId]
+      }
+      saveChoices(saved.shown, saved.titles)
+      return this.list()
+    },
+    upload(roleId, { filename, bytes }) {
+      const ext = path.extname(String(filename || '')).slice(1).toLowerCase()
+      if (!['mp4', 'webm', 'flv', 'mov'].includes(ext)) throw httpError(400, '只接受 mp4、webm、flv、mov')
+      if (!Buffer.isBuffer(bytes) || bytes.length > 200 * 1024 * 1024) throw httpError(400, '视频需小于 200MB')
+      if (!roleId || roleId.includes('..') || roleId.includes('/') || roleId.includes('\\')) throw httpError(400, '角色不正确')
+      const name = `${Date.now()}.${ext}`
+      const dir = path.join(root, 'roles', roleId)
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, name), bytes)
+      const items = readRoleIndex(roleId)
+      items[name] = { title: '', shown: false, source: 'upload', startedAt: new Date().toISOString() }
+      writeRoleIndex(roleId, items)
+      return this.listRole(roleId).find((item) => item.id === `roles/${roleId}/${name}`)
+    },
+    archiveFinished({ streamKey, roleId, since }) {
+      const dir = path.join(root, 'live', String(streamKey || ''))
+      if (!streamKey || !fs.existsSync(dir)) return this.list()
+      const started = Number(since)
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith('.flv')) continue
+        const from = path.join(dir, name)
+        if (!roleId) continue
+        const stamp = Number(path.basename(name, '.flv'))
+        if (Number.isFinite(started) && started > 0 && Number.isFinite(stamp) && stamp < started) continue
+        try {
+          if (fs.statSync(from).size === 0) continue
+        } catch {
+          continue
+        }
+        const destDir = path.join(root, 'roles', roleId)
+        const dest = path.join(destDir, name)
+        try {
+          fs.mkdirSync(destDir, { recursive: true })
+          if (fs.existsSync(dest)) throw new Error('exists')
+          fs.renameSync(from, dest)
+          const items = readRoleIndex(roleId)
+          const stamp = Number(path.basename(name, '.flv'))
+          items[name] = {
+            title: '',
+            shown: false,
+            source: 'record',
+            startedAt: new Date(Number.isFinite(stamp) && stamp > 0 ? stamp : Date.now()).toISOString(),
+          }
+          writeRoleIndex(roleId, items)
+        } catch {
+          /* 留在临时目录，回放库列为未分类 */
+        }
+      }
+      return this.list()
     },
   }
 }

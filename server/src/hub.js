@@ -1,5 +1,6 @@
 import { WebSocketServer } from 'ws'
 import { isAllowedOrigin } from './origins.js'
+import { addKk, kkAmount } from './kkAmount.js'
 
 export function normalizeIp(value) {
   const ip = String(value || '').trim()
@@ -86,11 +87,12 @@ function httpError(status, message) {
   return Object.assign(new Error(message), { status })
 }
 
-export function attachHub(server, { room, allowedOrigins, viewer = () => null, virtualOnline = () => 0, chargeDanmaku = null, now = () => Date.now() } = {}) {
+export function attachHub(server, { room, allowedOrigins, viewer = () => null, virtualOnline = () => 0, chargeDanmaku = null, quoteDanmaku = null, collectDanmaku = null, releaseDanmaku = null, moderateChat = null, now = () => Date.now() } = {}) {
   const wss = new WebSocketServer({ noServer: true })
   const sockets = new Set()
   const contributions = new Map()
   const danmaku = []
+  const holds = new Map()
   let peakViewers = 0
   let chatCount = 0
   const send = (socket, event) => {
@@ -106,22 +108,53 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
       seconds: Number.isInteger(event.seconds) ? event.seconds : 0,
       sentAt: now(),
     }
-    if (Number.isInteger(event.price)) item.price = event.price
+    const price = kkAmount(event.price)
+    if (price !== null) item.price = price
+    if (typeof event.id === 'string' && event.id) item.id = event.id
     danmaku.push(item)
     const kept = visibleDanmaku(danmaku, now())
     danmaku.length = 0
     danmaku.push(...kept)
   }
+  function forgetDanmaku(id) {
+    const index = danmaku.findIndex((item) => item.id === id)
+    if (index >= 0) danmaku.splice(index, 1)
+  }
+  function publish(event) {
+    for (const socket of sockets) send(socket, event)
+  }
   function sendDanmaku(socket) {
     for (const item of visibleDanmaku(danmaku, now())) send(socket, { type: 'danmaku', ...item })
   }
+  function currentAudience() {
+    return audienceSnapshot(sockets, Number(virtualOnline()) || 0, contributions)
+  }
+  function rememberPeak(event) {
+    if (room.getState?.().status !== 'live') return event
+    peakViewers = Math.max(peakViewers, event.count)
+    return event
+  }
   const publishAudience = () => {
-    const event = audienceSnapshot(sockets, Number(virtualOnline()) || 0, contributions)
-    if (room.getState?.().status === 'live') peakViewers = Math.max(peakViewers, event.count)
+    const event = rememberPeak(currentAudience())
     for (const socket of sockets) send(socket, event)
+  }
+  function kickAccount(playerId, keep = null) {
+    const id = String(playerId || '')
+    if (!id) return
+    let changed = false
+    for (const socket of sockets) {
+      if (socket === keep) continue
+      if (socket.player?.playerId !== id) continue
+      send(socket, { type: 'session.replaced', message: '再其他端登陆了' })
+      socket.player = null
+      socket.chatToken = ''
+      changed = true
+    }
+    if (changed) publishAudience()
   }
   room.subscribe((event) => {
     if (event.type === 'chat') rememberDanmaku(event)
+    if (event.type === 'live.state' && event.status === 'starting') danmaku.length = 0
     for (const socket of sockets) send(socket, event)
     if (event.type === 'live.state' && event.status !== 'live' && event.status !== 'starting' && contributions.size) {
       contributions.clear()
@@ -162,6 +195,7 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
           ws.watching = true
           ws.chatToken = typeof message.chatToken === 'string' ? message.chatToken : ''
           ws.player = { playerId: player.id, nickname: player.nickname, avatarUrl: player.avatarUrl }
+          kickAccount(player.id, ws)
           send(ws, { type: 'live.state', ...room.getState() })
           publishAudience()
           sendDanmaku(ws)
@@ -180,14 +214,36 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
             let tier = ''
             let seconds = 0
             let price = null
+            const messageId = typeof message.idempotencyKey === 'string' ? message.idempotencyKey : ''
+            let quoted = null
             if (itemId) {
-              if (typeof chargeDanmaku !== 'function') throw httpError(503, '弹幕暂时无法购买')
-              const paid = await chargeDanmaku(ws.chatToken, { itemId, idempotencyKey: message.idempotencyKey })
+              if (room.getState?.().status !== 'live') throw httpError(409, '当前没有直播')
+              const fast = typeof quoteDanmaku === 'function' && typeof collectDanmaku === 'function'
+              if (!fast && typeof chargeDanmaku !== 'function') throw httpError(503, '弹幕暂时无法购买')
+            } else if (typeof message.tier === 'string' && message.tier) {
+              throw httpError(400, '请选择弹幕挡位')
+            }
+            if (typeof moderateChat === 'function') {
+              let verdict = { allow: true }
+              try {
+                verdict = await moderateChat(text, messageId)
+              } catch {
+                verdict = { allow: true }
+              }
+              if (verdict?.allow === false) throw httpError(400, '评论未通过审核')
+            }
+            if (itemId) {
+              const fast = typeof quoteDanmaku === 'function' && typeof collectDanmaku === 'function'
+              const paid = fast
+                ? await quoteDanmaku(ws.chatToken, { itemId, idempotencyKey: message.idempotencyKey })
+                : await chargeDanmaku(ws.chatToken, { itemId, idempotencyKey: message.idempotencyKey })
+              quoted = fast ? paid : null
               tier = typeof paid?.tier === 'string' ? paid.tier : ''
               seconds = paid?.seconds
               price = paid?.price
               send(ws, {
                 type: 'danmaku.paid',
+                id: quoted ? messageId : undefined,
                 balance: paid?.balance,
                 currency: paid?.currency || 'diamonds',
                 price: paid?.price,
@@ -195,10 +251,11 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
                 tier,
                 name: paid?.name || '',
               })
-            } else if (typeof message.tier === 'string' && message.tier) {
-              throw httpError(400, '请选择弹幕挡位')
+              if (quoted && messageId) {
+                holds.set(messageId, { socket: ws, chatToken: ws.chatToken, itemId, quoted, collecting: false })
+              }
             }
-            await room.chat(ws.player, text, tier, seconds, price)
+            await room.chat(ws.player, text, tier, seconds, price, messageId)
             if (room.getState?.().status === 'live') chatCount += 1
           } catch (error) {
             send(ws, { type: 'error', error: error.message })
@@ -214,15 +271,77 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
   }
   function addContribution(playerId, amount) {
     const id = String(playerId || '')
-    if (!id || !Number.isInteger(amount) || amount <= 0) return
-    contributions.set(id, (contributions.get(id) || 0) + amount)
+    const value = kkAmount(amount)
+    if (!id || value === null || value <= 0) return
+    contributions.set(id, addKk(contributions.get(id) || 0, value))
     publishAudience()
+  }
+  async function readDanmaku(line) {
+    const id = typeof line?.id === 'string' ? line.id : ''
+    const hold = id ? holds.get(id) : null
+    if (!hold || typeof collectDanmaku !== 'function') return
+    hold.collecting = true
+    try {
+      const paid = await collectDanmaku(hold.chatToken, { itemId: hold.itemId, idempotencyKey: id })
+      holds.delete(id)
+      if (kkAmount(paid?.balance) !== null && paid.balance !== hold.quoted.balance) {
+        send(hold.socket, {
+          type: 'danmaku.paid',
+          id,
+          balance: paid.balance,
+          currency: paid.currency || 'diamonds',
+          price: paid.price,
+          seconds: paid.seconds,
+          tier: paid.tier,
+          name: paid.name || '',
+        })
+      }
+    } catch (error) {
+      holds.delete(id)
+      forgetDanmaku(id)
+      publish({ type: 'chat.removed', id })
+      publish({ type: 'danmaku.removed', id })
+      send(hold.socket, {
+        type: 'danmaku.returned',
+        id,
+        ...(kkAmount(error.balance) !== null ? { balance: error.balance } : {}),
+        currency: 'diamonds',
+        price: hold.quoted?.price,
+      })
+      throw error
+    }
+  }
+  async function returnDanmaku(line) {
+    const id = typeof line?.id === 'string' ? line.id : ''
+    const hold = id ? holds.get(id) : null
+    if (!hold || hold.collecting) return
+    holds.delete(id)
+    let released = null
+    if (typeof releaseDanmaku === 'function') {
+      released = await releaseDanmaku(hold.chatToken, { idempotencyKey: id }).catch(() => null)
+    }
+    forgetDanmaku(id)
+    publish({ type: 'chat.removed', id })
+    publish({ type: 'danmaku.removed', id })
+    send(hold.socket, {
+      type: 'danmaku.returned',
+      id,
+      balance: released?.balance,
+      currency: released?.currency || 'diamonds',
+      price: hold.quoted?.price,
+    })
   }
   return {
     publishAudience,
+    kickAccount,
     broadcast,
     addContribution,
+    readDanmaku,
+    returnDanmaku,
     sessionStats: () => ({ viewers: peakViewers, chats: chatCount }),
+    capturePeak() {
+      rememberPeak(currentAudience())
+    },
     resetSessionStats() {
       peakViewers = 0
       chatCount = 0

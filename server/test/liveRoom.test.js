@@ -91,7 +91,10 @@ test('host speech uses the name saved in admin', async () => {
   listener({ type: 'speech.started', say: '欢迎', start: 1, end: 2 })
   const speech = events.find((event) => event.type === 'speech')
   assert.equal(speech.hostName, 'Aster')
-  assert.deepEqual(speech.replyTo, { nickname: '甲', text: '想听奇幻故事' })
+  assert.equal(speech.replyTo.nickname, '甲')
+  assert.equal(speech.replyTo.text, '想听奇幻故事')
+  assert.equal(typeof speech.replyTo.id, 'string')
+  assert.equal(speech.replyTo.id.length > 0, true)
   assert.equal(events.find((event) => event.from === 'character').nickname, 'Aster')
 })
 
@@ -208,14 +211,17 @@ test('public chat works while idle and is not sent to Guhwoo', async () => {
   room.subscribe((event) => events.push(event))
   await room.chat(player, '没开播也能说')
   assert.equal(opened, 0)
-  assert.deepEqual(events.filter((event) => event.type === 'chat'), [{
-    type: 'chat',
-    from: 'viewer',
-    playerId: 'p1',
-    nickname: '甲',
-    avatarUrl: null,
-    text: '没开播也能说',
-  }])
+  const chats = events.filter((event) => event.type === 'chat')
+  assert.equal(chats.length, 1)
+  assert.equal(chats[0].type, 'chat')
+  assert.equal(chats[0].from, 'viewer')
+  assert.equal(chats[0].playerId, 'p1')
+  assert.equal(chats[0].nickname, '甲')
+  assert.equal(chats[0].avatarUrl, null)
+  assert.equal(chats[0].text, '没开播也能说')
+  assert.equal(Number.isInteger(chats[0].sentAt), true)
+  assert.equal(typeof chats[0].id, 'string')
+  assert.equal(chats[0].id.length > 0, true)
 })
 
 test('only colored danmaku tiers are marked on public chat', async () => {
@@ -247,6 +253,15 @@ test('colored danmaku keeps the tier price for ordering', async () => {
   assert.equal(chats[2].price, undefined)
   assert.equal(chats[3].tier, undefined)
   assert.equal(chats[3].price, undefined)
+})
+
+test('colored danmaku keeps a two-decimal KK price', async () => {
+  const events = []
+  const room = createLiveRoom({ openSession: async () => { throw new Error('unused') } })
+  room.subscribe((event) => events.push(event))
+  await room.chat(player, '小数', 'blue', 30, 1.5)
+  const chats = events.filter((event) => event.type === 'chat')
+  assert.equal(chats[0].price, 1.5)
 })
 
 test('live controls are rejected while idle and forwarded while live', async () => {
@@ -298,4 +313,204 @@ test('incomplete config does not open a session', async () => {
   const room = createLiveRoom({ openSession: async () => { opened += 1 } })
   await assert.rejects(room.start({ ...config, apiKey: '' }), /请先在管理后台完成 Guhwoo 配置/)
   assert.equal(opened, 0)
+})
+
+test('stop during starting waits for the session and closes it', async () => {
+  const gate = deferred()
+  let closed = 0
+  const room = createLiveRoom({
+    openSession: async () => {
+      await gate.promise
+      return {
+        sessionId: 'sess_start',
+        ready: async () => {},
+        userText: async () => {},
+        subscribe: () => () => {},
+        close: async () => { closed += 1 },
+      }
+    },
+  })
+  const starting = room.start(config)
+  await Promise.resolve()
+  const stopping = room.stop()
+  gate.resolve()
+  await starting.catch(() => {})
+  await stopping
+  assert.equal(closed, 1)
+  assert.equal(room.getState().status, 'idle')
+})
+
+test('stopping releases the session id and a failed close keeps it', async () => {
+  const released = []
+  const kept = createLiveRoom({
+    onSessionReleased: (id) => released.push(id),
+    openSession: async () => ({
+      sessionId: 'sess_keep',
+      ready: async () => {},
+      subscribe: () => () => {},
+      close: async () => { throw new Error('close failed') },
+    }),
+  })
+  await kept.start(config)
+  await assert.rejects(kept.stop(), /关闭失败/)
+  assert.deepEqual(released, [])
+
+  const freed = createLiveRoom({
+    onSessionReleased: (id) => released.push(id),
+    openSession: async () => ({
+      sessionId: 'sess_done',
+      ready: async () => {},
+      subscribe: () => () => {},
+      close: async () => {},
+    }),
+  })
+  await freed.start(config)
+  await freed.stop()
+  assert.deepEqual(released, ['sess_done'])
+})
+
+test('a concurrent session limit is reported in Chinese', async () => {
+  const room = createLiveRoom({
+    openSession: async () => {
+      throw Object.assign(new Error('your plan allows 1 concurrent session(s)'), { status: 429 })
+    },
+  })
+  await assert.rejects(room.start(config), (error) => error.status === 429 && /并发/.test(error.message))
+  assert.equal(room.getState().status, 'idle')
+})
+
+test('a missing renderer is reported in Chinese', async () => {
+  const room = createLiveRoom({
+    openSession: async () => {
+      throw Object.assign(new Error('no free instance, please retry later'), { status: 503 })
+    },
+  })
+  await assert.rejects(room.start(config), (error) => error.status === 503 && /空闲|稍后/.test(error.message))
+  assert.equal(room.getState().status, 'idle')
+})
+
+test('starting a live clears previous public chat and the host caption', async () => {
+  let listener
+  const room = createLiveRoom({
+    openSession: async () => ({
+      sessionId: 'sess_1',
+      ready: async () => {},
+      userText: async () => {},
+      subscribe: (fn) => { listener = fn; return () => {} },
+      close: async () => {},
+    }),
+  })
+  await room.chat(player, '上一场还在')
+  await room.start(config)
+  listener({ type: 'speech.started', say: '上一场回复', start: 1, end: 2 })
+  assert.equal(room.getState().caption, '上一场回复')
+  await room.stop()
+  await room.chat(player, '停播后还在')
+  await room.start(config)
+  assert.deepEqual(room.getState().chats, [])
+  assert.equal(room.getState().caption, '')
+})
+
+test('the reply caption hides after the host finishes answering that danmaku', async () => {
+  const time = fakeTime()
+  const events = []
+  let listener
+  const room = createLiveRoom({
+    now: time.now,
+    schedule: time.schedule,
+    cancel: time.cancel,
+    hostName: () => 'Aster',
+    openSession: async () => ({
+      sessionId: 'sess_1',
+      ready: async () => {},
+      userText: async () => {},
+      subscribe: (fn) => { listener = fn; return () => {} },
+      close: async () => {},
+    }),
+  })
+  room.subscribe((event) => events.push(event))
+  await room.start(config)
+  await room.chat(player, '笑一个')
+  listener({ type: 'speech.started', say: '哈哈，好呀。', start: 0, end: 2 })
+  assert.equal(room.getState().caption, '哈哈，好呀。')
+  listener({ type: 'speech.started', say: 'Or am I the only one performing here tonight?', start: 2, end: 5 })
+  await time.advance(2999)
+  assert.equal(room.getState().caption, 'Or am I the only one performing here tonight?')
+  listener({ type: 'segment.ended' })
+  await time.advance(599)
+  assert.equal(room.getState().caption, 'Or am I the only one performing here tonight?')
+  await time.advance(1)
+  assert.equal(room.getState().caption, '')
+  const lastSpeech = events.filter((event) => event.type === 'speech').at(-1)
+  assert.equal(lastSpeech.say, '')
+  assert.equal(lastSpeech.replyTo, null)
+})
+
+test('start records SDK stages while the session is still opening', async () => {
+  const gate = deferred()
+  const room = createLiveRoom({
+    openSession: async (opened) => {
+      opened.onProgress?.('正在上传形象')
+      opened.onProgress?.('正在创建会话')
+      await gate.promise
+      opened.onEvent?.({ type: 'session.ready' })
+      opened.onEvent?.({ type: 'rtmp.status', index: 0, host: 'live.example', state: 'live' })
+      return {
+        sessionId: 'sess_stage',
+        ready: async () => {},
+        userText: async () => {},
+        subscribe: () => () => {},
+        close: async () => {},
+      }
+    },
+  })
+  const starting = room.start(config)
+  try {
+    await Promise.resolve()
+    await Promise.resolve()
+    assert.equal(room.getState().status, 'starting')
+    assert.equal(room.getState().playbackUrl, null)
+    assert.equal((room.getState().stages || []).some((item) => item.text === '正在上传形象'), true)
+    assert.equal((room.getState().stages || []).some((item) => item.text === '正在创建会话'), true)
+    gate.resolve()
+    await starting
+    assert.equal(room.getState().status, 'live')
+    assert.equal((room.getState().stages || []).some((item) => item.text === '真正在开播'), true)
+    assert.equal((room.getState().stages || []).some((item) => /推流/.test(item.text) && /live/.test(item.text)), true)
+  } finally {
+    gate.resolve()
+    await starting.catch(() => {})
+  }
+})
+
+test('named face switch is sent after the reply ends', async () => {
+  const commands = []
+  let listener
+  const room = createLiveRoom({
+    dialoguePolicy: 'reading',
+    openSession: async () => ({
+      sessionId: 'sess_face',
+      ready: async () => {},
+      userText: async () => {},
+      command: (message) => commands.push(message),
+      subscribe: (fn) => { listener = fn; return () => {} },
+      close: async () => {},
+    }),
+  })
+  await room.start({
+    ...config,
+    faceRules: {
+      autoSwitch: true,
+      autoSwitchCooldown: 2,
+      voiceSource: 'platform',
+      faces: [
+        { id: 'face1', name: '坐下', opening: true, targets: ['face2'], condition: '', maxRounds: '不限' },
+        { id: 'face2', name: '站起来', opening: false, targets: ['face1'], condition: '', maxRounds: '不限' },
+      ],
+    },
+  })
+  await room.chat(player, '请站起来')
+  listener({ type: 'speech.started', say: '我站起来了', start: 0, end: 1 })
+  listener({ type: 'segment.ended', status: 'completed' })
+  assert.deepEqual(commands, [{ type: 'image', image: 'face2' }])
 })

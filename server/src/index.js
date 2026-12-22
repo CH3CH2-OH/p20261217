@@ -10,8 +10,13 @@ import { attachHub } from './hub.js'
 import { startRelay } from './relay.js'
 import { createFunloomLogin } from './funloomLogin.js'
 import { createFunloomShop } from './funloomShop.js'
-import { createBroadcastScheduler } from './broadcastSchedule.js'
+import { activeOverride, createBroadcastScheduler, currentPlan } from './broadcastSchedule.js'
 import { createRecordingCatalog } from './recordingCatalog.js'
+import { convertFinishedFlvs } from './recordMp4.js'
+import { closeQueuedSessions, unlockLiveSessions } from './liveSessions.js'
+import { createReportStore } from './reportStore.js'
+import { shouldSaveLive } from './recordPolicy.js'
+import { createTencentModeratorFromStore } from './tencentModeration.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
@@ -25,27 +30,81 @@ const rtmpPort = Number(process.env.RTMP_PORT || 1935)
 const mediaHttpPort = Number(process.env.MEDIA_HTTP_PORT || 8000)
 const recordDir = path.join(root, 'data', 'recordings')
 const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'data', 'recordingChoices.json') })
+convertFinishedFlvs({ recordDir, catalog })
+const reports = createReportStore({ dataDir: path.join(root, 'data') })
 const relay = await startRelay({
   rtmpPort,
   httpPort: mediaHttpPort,
   storeDir: path.join(root, 'data', 'media-server'),
   recordDir,
-  shouldRecord: () => store.loadSchedule().saveVideo === true,
+  shouldRecord: () => shouldSaveLive({
+    schedule: store.loadSchedule(),
+    liveSource: store.liveSource(),
+    now: new Date(),
+  }),
   livePath: () => {
     const key = store.loadGuhwoo().streamKey
     return key ? `/live/${key}` : ''
   },
 })
 relay.sync()
+const billing = { read: async () => {}, ret: async () => {} }
 const room = createLiveRoom({
-  openSession: (config) => gateway.openSession({
-    ...config,
-    rtmpUrl: buildRtmpUrl(config.ingestHost, config.streamKey, Number(config.ingestPort) || rtmpPort),
-  }),
-  hostName: () => store.publicGuhwoo().hostName,
+  dialoguePolicy: 'reading',
+  onSession: (sessionId) => store.rememberLiveSession('official', sessionId),
+  onSessionReleased: (sessionId) => store.forgetLiveSession('official', sessionId),
+  onRead: (line) => billing.read(line),
+  onReturn: (line) => { Promise.resolve(billing.ret(line)).catch(() => {}) },
+  openSession: (config) => {
+    const tools = store.liveSource() === 'tools'
+    const liveScenes = tools
+      ? { scenes: config.scenes || [], startImage: config.startImage || '' }
+      : store.prepareLiveScenes()
+    if (!tools && config.gender !== '男' && config.gender !== '女') {
+      throw Object.assign(new Error('请选择性别'), { status: 400 })
+    }
+    return gateway.openSession({
+      ...config,
+      scenes: liveScenes.scenes,
+      startImage: liveScenes.startImage,
+      rtmpUrl: buildRtmpUrl(config.ingestHost, config.streamKey, Number(config.ingestPort) || rtmpPort),
+    })
+  },
+  hostName: () => (store.liveSource() === 'tools' ? store.loadToolsGuhwoo().hostName : store.publicGuhwoo().hostName),
+  faceRules: () => (store.liveSource() === 'tools' ? null : store.liveFaceRules()),
 })
+let roleTestHostName = ''
+const roleTest = createLiveRoom({
+  playbackPath: '/media/role-test.flv',
+  dialoguePolicy: 'reading',
+  onSession: (sessionId) => store.rememberLiveSession('roleTest', sessionId),
+  onSessionReleased: (sessionId) => store.forgetLiveSession('roleTest', sessionId),
+  onRead: async () => {},
+  onReturn: () => {},
+  hostName: () => roleTestHostName,
+  faceRules: () => roleTest.faceRules || null,
+  openSession: (config) => {
+    if (config.gender !== '男' && config.gender !== '女') {
+      throw Object.assign(new Error('请选择性别'), { status: 400 })
+    }
+    return gateway.openSession({
+      ...config,
+      scenes: config.scenes || [],
+      startImage: config.startImage || '',
+      rtmpUrl: buildRtmpUrl(config.ingestHost, config.streamKey, Number(config.ingestPort) || rtmpPort),
+    })
+  },
+})
+roleTest.hostName = () => roleTest.currentHost || roleTestHostName
+const account = store.loadAccount()
+await closeQueuedSessions({ store, kind: 'official', apiKey: account.apiKey, closeSession: (apiKey, sessionId) => gateway.closeSession(apiKey, sessionId) })
+await closeQueuedSessions({ store, kind: 'roleTest', apiKey: account.testApiKey || account.apiKey, closeSession: (apiKey, sessionId) => gateway.closeSession(apiKey, sessionId) })
 const allowedOrigins = (process.env.LIVE_ALLOWED_ORIGINS || 'http://localhost:5173').split(',').map((item) => item.trim()).filter(Boolean)
-const funloomLogin = createFunloomLogin(store, { viewersFile: path.join(root, 'data', 'viewers.json') })
+let kickAccount = () => {}
+const funloomLogin = createFunloomLogin(store, {
+  viewersFile: path.join(root, 'data', 'viewers.json'),
+  onReplaced: (id) => kickAccount(id),
+})
 let broadcastGift = () => {}
 let addContribution = () => {}
 const shop = createFunloomShop(store, funloomLogin, {
@@ -57,35 +116,58 @@ const shop = createFunloomShop(store, funloomLogin, {
 const scheduler = createBroadcastScheduler({
   loadSchedule: () => store.loadSchedule(),
   getStatus: () => room.getState().status,
-  start: () => room.start(store.loadGuhwoo()),
+  start: () => {
+    const schedule = store.loadSchedule()
+    if (schedule.manualHold) store.saveSchedule({ ...schedule, manualHold: false })
+    const override = activeOverride(schedule, new Date())
+    if (override?.source === 'tools') return room.start(store.loadToolsGuhwoo())
+    if (override?.source === 'role' && !store.activateRole(override.roleId)) throw new Error('请选择已发布角色')
+    const plan = currentPlan(schedule, new Date())
+    if (!override && plan?.roleId && !store.activateRole(plan.roleId)) throw new Error('请选择已发布角色')
+    return room.start(store.loadOfficialGuhwoo())
+  },
   stop: () => room.stop(),
 })
 scheduler.start()
 let broadcastOpen = false
+let broadcastStartedAt = 0
 room.subscribe((event) => {
   if (event.type !== 'live.state') return
   if (event.status === 'live' && !broadcastOpen) {
     broadcastOpen = true
+    broadcastStartedAt = Date.now()
     resetSessionStats()
     store.beginBroadcast(new Date())
+    capturePeak()
   }
   if (event.status === 'idle' && broadcastOpen) {
     broadcastOpen = false
     store.finishBroadcast(new Date(), sessionStats())
     resetSessionStats()
+    const streamKey = store.loadGuhwoo().streamKey
+    const roleId = store.liveSource() === 'tools' ? '' : store.activeRoleId()
+    catalog.archiveFinished({ streamKey, roleId, since: broadcastStartedAt })
+    convertFinishedFlvs({ recordDir, catalog })
+    broadcastStartedAt = 0
   }
 })
 let publishAudience = () => {}
 let sessionStats = () => ({ viewers: 0, chats: 0 })
 let resetSessionStats = () => {}
+let capturePeak = () => {}
 const server = createApp({
   store,
   adminToken: process.env.ADMIN_TOKEN || '',
   allowedOrigins,
   room,
+  roleTest,
   voices: (apiKey) => gateway.voices(apiKey),
   assetsDir: path.join(root, 'client', 'dist'),
-  media: { httpPort: mediaHttpPort, streamName: () => store.loadGuhwoo().streamKey },
+  media: {
+    httpPort: mediaHttpPort,
+    streamName: () => store.loadGuhwoo().streamKey,
+    testStreamName: () => store.loadAccount().testStreamKey,
+  },
   funloomLogin,
   shop,
   scheduler,
@@ -94,19 +176,34 @@ const server = createApp({
     publishAudience()
   },
   catalog,
+  reports,
+  unlockLives: () => unlockLiveSessions({
+    store,
+    room,
+    roleTest,
+    closeSession: (apiKey, sessionId) => gateway.closeSession(apiKey, sessionId),
+  }),
 })
+const moderator = createTencentModeratorFromStore(store)
 const hub = attachHub(server, {
   room,
   allowedOrigins,
   viewer: (token) => funloomLogin.viewer(token),
   virtualOnline: () => store.loadSchedule().virtualOnline,
-  chargeDanmaku: (token, body) => shop.danmaku(token, body),
+  quoteDanmaku: (token, body) => shop.quoteDanmaku(token, body),
+  collectDanmaku: (token, body) => shop.collectDanmaku(token, body),
+  releaseDanmaku: (token, body) => shop.releaseDanmaku(token, body),
+  moderateChat: (text, dataId) => moderator.review(text, dataId),
 })
+kickAccount = hub.kickAccount
+billing.read = (line) => hub.readDanmaku(line)
+billing.ret = (line) => hub.returnDanmaku(line)
 publishAudience = hub.publishAudience
 broadcastGift = hub.broadcast
 addContribution = hub.addContribution
 sessionStats = hub.sessionStats
 resetSessionStats = hub.resetSessionStats
+capturePeak = hub.capturePeak
 const port = Number(process.env.PORT || 3000)
 const host = process.env.HOST || '0.0.0.0'
 server.listen(port, host, () => {
@@ -149,6 +246,7 @@ async function shutdown() {
   scheduler.stop()
   const state = room.getState()
   if (state.status !== 'idle') await room.stop().catch(() => {})
+  if (roleTest.getState().status !== 'idle') await roleTest.stop().catch(() => {})
   process.exit(0)
 }
 process.on('SIGINT', shutdown)

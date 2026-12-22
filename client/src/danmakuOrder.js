@@ -1,3 +1,5 @@
+import { kkAmount } from './kkAmount.js'
+
 export function danmakuSlot(prices, price) {
   const index = prices.findIndex((current) => current <= price)
   return index === -1 ? prices.length : index
@@ -64,7 +66,7 @@ export function tierChoiceCopy({ tone, price }) {
   return {
     chip: colored ? `SC ${label} · 换档` : '普通弹幕 · 换档',
     title: colored ? `确认发送${label} SC?` : '确认发送普通弹幕?',
-    detail: `本条扣除 ${amount}`,
+    detail: `发送后先冻结 ${amount}，数字人开始读取后再扣除；未读取会在弹幕消失后退回`,
     price: amount,
   }
 }
@@ -137,7 +139,8 @@ export function mineCardCopy(item, now) {
 }
 
 export function danmakuPrice(eventPrice, catalogPrices) {
-  if (Number.isInteger(eventPrice) && eventPrice >= 0) return eventPrice
-  const prices = (Array.isArray(catalogPrices) ? catalogPrices : []).filter((value) => Number.isInteger(value) && value >= 0)
+  const sent = kkAmount(eventPrice)
+  if (sent !== null) return sent
+  const prices = (Array.isArray(catalogPrices) ? catalogPrices : []).map((value) => kkAmount(value)).filter((value) => value !== null)
   return prices.length === 1 ? prices[0] : 0
 }

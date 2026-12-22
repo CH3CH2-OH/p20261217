@@ -12,29 +12,56 @@ import { attachHub, audienceSnapshot, visibleDanmaku } from '../src/hub.js'
 async function start(viewer = () => null, extra = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
   store.saveGuhwoo({
     apiKey: 'gw_live_secret', image: 'https://example.com/a.png', description: '外貌', voice: '声音', persona: '人设', aspectRatio: 'auto', ingestHost: '203.0.113.10',
   })
+  const roleId = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(roleId, {
+    hostName: '主播', image: 'https://example.com/a.png', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true,
+  })
+  const billing = { read: async () => {}, ret: async () => {} }
   const room = createLiveRoom({
-    openSession: async () => ({
-      sessionId: 'sess_1', ready: async () => {},
-      userText: async () => {}, subscribe: () => () => {}, close: async () => {},
-    }),
+    dialoguePolicy: extra.dialoguePolicy,
+    onRead: (line) => billing.read(line),
+    onReturn: (line) => billing.ret(line),
+    openSession: async () => {
+      let listener = () => {}
+      return {
+        sessionId: 'sess_1', ready: async () => {},
+        userText: async () => {
+          if (extra.autoSpeak) listener({ type: 'speech.started', say: '回应', start: 0, end: 0 })
+        },
+        subscribe: (fn) => { listener = fn; return () => {} },
+        close: async () => {},
+      }
+    },
   })
   const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [] })
-  attachHub(server, { room, allowedOrigins: ['http://localhost:5173'], viewer, chargeDanmaku: extra.chargeDanmaku, now: extra.now })
+  const hub = attachHub(server, {
+    room,
+    allowedOrigins: ['http://localhost:5173'],
+    viewer,
+    chargeDanmaku: extra.chargeDanmaku,
+    quoteDanmaku: extra.quoteDanmaku,
+    collectDanmaku: extra.collectDanmaku,
+    releaseDanmaku: extra.releaseDanmaku,
+    now: extra.now,
+    virtualOnline: extra.virtualOnline,
+    moderateChat: extra.moderateChat,
+  })
+  billing.read = (line) => hub.readDanmaku?.(line)
+  billing.ret = (line) => hub.returnDanmaku?.(line)
   const base = await listen(server)
-  return { base, room, store }
+  return { base, room, store, hub }
 }
 
-test('only the admin token can start and stop', async () => {
+test('live can start and stop without an admin token', async () => {
   const { base } = await start()
-  const denied = await fetch(base + '/api/live', { method: 'POST' })
-  assert.equal(denied.status, 401)
-  const started = await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
+  const started = await fetch(base + '/api/live', { method: 'POST' })
   assert.equal(started.status, 200)
   assert.equal((await started.json()).playbackUrl, '/media/live.flv')
-  const stop = await fetch(base + '/api/live', { method: 'DELETE', headers: { authorization: 'Bearer secret' } })
+  const stop = await fetch(base + '/api/live', { method: 'DELETE' })
   assert.equal(stop.status, 200)
   assert.equal((await stop.json()).status, 'idle')
 })
@@ -60,11 +87,16 @@ function nextMessage(socket) {
   return new Promise((resolve) => socket.once('message', (data) => resolve(JSON.parse(data.toString()))))
 }
 
-function waitFor(socket, type) {
-  return new Promise((resolve) => {
+function waitFor(socket, type, timeoutMs = 2000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      socket.off('message', onMessage)
+      reject(new Error(`timeout waiting for ${type}`))
+    }, timeoutMs)
     function onMessage(data) {
       const message = JSON.parse(data.toString())
       if (message.type !== type) return
+      clearTimeout(timer)
       socket.off('message', onMessage)
       resolve(message)
     }
@@ -164,22 +196,40 @@ test('virtual viewers increase the count and appear with names and avatars', () 
   assert.equal(audienceSnapshot(sockets, 0).viewers.length, 1)
 })
 
-test('a tiered danmaku charges before it is shown and a failed charge stays off the screen', async () => {
+test('a tiered danmaku is shown from the known balance before the charge finishes', async () => {
   const charges = []
+  let finishCharge = () => {}
+  const gate = new Promise((resolve) => { finishCharge = resolve })
   const { base } = await start((token) => token === 'token-1'
     ? { id: 'user-1', nickname: '小明', avatarUrl: '' }
     : null, {
-    chargeDanmaku: async (token, body) => {
-      charges.push({ token, itemId: body.itemId, idempotencyKey: body.idempotencyKey })
+    quoteDanmaku: async (token, body) => {
       if (body.itemId === 'poor') throw Object.assign(new Error('余额不足，请先充值'), { status: 402 })
       return { balance: 70, currency: 'diamonds', tier: 'green', seconds: 90, price: 30, name: '绿色弹幕' }
     },
+    collectDanmaku: async (token, body) => {
+      charges.push({ token, itemId: body.itemId, idempotencyKey: body.idempotencyKey })
+      if (body.itemId === 'late-poor') {
+        await gate
+        throw Object.assign(new Error('余额不足，请先充值'), { status: 402, balance: 100 })
+      }
+      await gate
+      return { balance: 70, currency: 'diamonds', tier: 'green', seconds: 90, price: 30, name: '绿色弹幕' }
+    },
+    releaseDanmaku: async () => ({ balance: 100, currency: 'diamonds' }),
+    dialoguePolicy: 'reading',
+    autoSpeak: true,
   })
   const guest = await openSocket(base)
   const speaker = await openSocket(base)
   guest.send(JSON.stringify({ type: 'watch' }))
   speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
   await Promise.all([nextMessage(guest), nextMessage(speaker)])
+  const offAir = waitFor(speaker, 'error')
+  speaker.send(JSON.stringify({ type: 'chat', text: '未开播', itemId: 'green-1', idempotencyKey: 'danmaku-key-0' }))
+  assert.equal((await offAir).error, '当前没有直播')
+  assert.equal(charges.length, 0)
+  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
   const chatPromise = waitFor(guest, 'chat')
   const paidPromise = waitFor(speaker, 'danmaku.paid')
   speaker.send(JSON.stringify({ type: 'chat', text: '加油', itemId: 'green-1', idempotencyKey: 'danmaku-key-1', tier: 'red', price: 1 }))
@@ -190,6 +240,8 @@ test('a tiered danmaku charges before it is shown and a failed charge stays off 
   assert.equal(chat.text, '加油')
   assert.equal(paid.balance, 70)
   assert.equal(paid.price, 30)
+  assert.equal(paid.id, 'danmaku-key-1')
+  await new Promise((resolve) => setTimeout(resolve, 30))
   assert.deepEqual(charges, [{ token: 'token-1', itemId: 'green-1', idempotencyKey: 'danmaku-key-1' }])
   const failed = waitFor(speaker, 'error')
   let extraChat = false
@@ -204,13 +256,54 @@ test('a tiered danmaku charges before it is shown and a failed charge stays off 
   const skipped = waitFor(speaker, 'error')
   speaker.send(JSON.stringify({ type: 'chat', text: '白嫖', tier: 'red', price: 99 }))
   assert.equal((await skipped).error, '请选择弹幕挡位')
-  assert.equal(charges.length, 2)
+  assert.equal(charges.length, 1)
   const empty = waitFor(speaker, 'error')
   speaker.send(JSON.stringify({ type: 'chat', text: '   ', itemId: 'green-1', idempotencyKey: 'danmaku-key-3' }))
   assert.equal((await empty).error, '评论不能为空')
-  assert.equal(charges.length, 2)
+  assert.equal(charges.length, 1)
+  const returned = waitFor(speaker, 'danmaku.returned')
+  const lateChat = waitFor(guest, 'chat')
+  speaker.send(JSON.stringify({ type: 'chat', text: '先上屏', itemId: 'late-poor', idempotencyKey: 'danmaku-key-4' }))
+  assert.equal((await lateChat).id, 'danmaku-key-4')
+  finishCharge()
+  assert.equal((await returned).id, 'danmaku-key-4')
   guest.close()
   speaker.close()
+})
+
+test('the off-air viewer count keeps the highest audience from the last live', async () => {
+  const { base, store, hub } = await start(() => null, { virtualOnline: () => 4 })
+  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
+  const first = await openSocket(base, '203.0.113.10')
+  const second = await openSocket(base, '203.0.113.11')
+  const full = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('观众人数没有到 6')), 2000)
+    first.on('message', (data) => {
+      const message = JSON.parse(data.toString())
+      if (message.type === 'audience' && message.count === 6) {
+        clearTimeout(timer)
+        resolve(message)
+      }
+    })
+  })
+  first.send(JSON.stringify({ type: 'watch' }))
+  second.send(JSON.stringify({ type: 'watch' }))
+  await full
+  hub.resetSessionStats()
+  hub.capturePeak()
+  const dropped = waitFor(second, 'audience')
+  first.close()
+  const after = await dropped
+  assert.equal(after.count, 5)
+  assert.equal(hub.sessionStats().viewers, 6)
+  store.beginBroadcast(new Date('2026-12-18T02:00:00Z'))
+  const record = store.finishBroadcast(new Date('2026-12-18T02:10:00Z'), hub.sessionStats())
+  assert.equal(record.viewers, 6)
+  await fetch(base + '/api/live', { method: 'DELETE', headers: { authorization: 'Bearer secret' } })
+  const body = await (await fetch(base + '/api/live')).json()
+  assert.equal(body.status, 'idle')
+  assert.equal(body.records[0].viewers, 6)
+  second.close()
 })
 
 test('audience lists the bigger KK contribution first', () => {
@@ -220,6 +313,27 @@ test('audience lists the bigger KK contribution first', () => {
   ]
   const event = audienceSnapshot(sockets, 0, new Map([['user-a', 50], ['user-b', 200]]))
   assert.deepEqual(event.viewers.map((viewer) => [viewer.nickname, viewer.contribution]), [['乙', 200], ['甲', 50]])
+})
+
+test('audience contribution accepts two-decimal KK amounts', async () => {
+  const { base, hub } = await start((token) => token === 'token-a'
+    ? { id: 'user-a', nickname: '甲', avatarUrl: '' }
+    : null)
+  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
+  const speaker = await openSocket(base)
+  try {
+    speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-a' }))
+    await nextMessage(speaker)
+    const updated = Promise.race([
+      waitFor(speaker, 'audience'),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('contribution not published')), 500)),
+    ])
+    hub.addContribution('user-a', 1.5)
+    const event = await updated
+    assert.equal(event.viewers.find((viewer) => viewer.playerId === 'user-a').contribution, 1.5)
+  } finally {
+    speaker.close()
+  }
 })
 
 test('the same account counts once and guests are grouped by address', async () => {
@@ -258,6 +372,46 @@ test('the same account counts once and guests are grouped by address', async () 
   secondAccount.close()
 })
 
+test('a later login for the same account kicks the earlier socket', async () => {
+  const { base, hub } = await start((token) => {
+    if (token === 'token-a' || token === 'token-b') return { id: 'user-a', nickname: '甲', avatarUrl: '' }
+    return null
+  })
+  const first = await openSocket(base, '203.0.113.10')
+  const second = await openSocket(base, '198.51.100.8')
+  const firstReady = waitFor(first, 'live.state')
+  first.send(JSON.stringify({ type: 'hello', chatToken: 'token-a' }))
+  await firstReady
+  const kicked = waitFor(first, 'session.replaced')
+  const secondReady = waitFor(second, 'live.state')
+  second.send(JSON.stringify({ type: 'hello', chatToken: 'token-b' }))
+  await secondReady
+  const notice = await kicked
+  assert.equal(notice.message, '再其他端登陆了')
+  const denied = waitFor(first, 'error')
+  first.send(JSON.stringify({ type: 'chat', text: '还在吗' }))
+  assert.equal((await denied).error, '请先完成登录')
+  first.close()
+  second.close()
+})
+
+test('kickAccount notifies a logged-in socket that the account signed in elsewhere', async () => {
+  const { base, hub } = await start((token) => token === 'token-a'
+    ? { id: 'user-a', nickname: '甲', avatarUrl: '' }
+    : null)
+  const socket = await openSocket(base)
+  const ready = waitFor(socket, 'live.state')
+  socket.send(JSON.stringify({ type: 'hello', chatToken: 'token-a' }))
+  await ready
+  const kicked = waitFor(socket, 'session.replaced')
+  hub.kickAccount('user-a')
+  assert.equal((await kicked).message, '再其他端登陆了')
+  const denied = waitFor(socket, 'error')
+  socket.send(JSON.stringify({ type: 'chat', text: '还在吗' }))
+  assert.equal((await denied).error, '请先完成登录')
+  socket.close()
+})
+
 test('visible danmaku keeps chips that have not expired', () => {
   const items = [
     { tier: 'blue', seconds: 10, sentAt: 1000, text: '旧' },
@@ -272,6 +426,121 @@ test('visible danmaku keeps chips that have not expired', () => {
   assert.deepEqual(visibleDanmaku(many, 2000).map((item) => item.text), Array.from({ length: 20 }, (_, index) => `第${index + 1}`))
 })
 
+test('temporary live preview reports conflicts and start can interrupt', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({
+    dataDir: path.join(root, 'data'),
+    projectRoot: root,
+    now: () => new Date('2026-12-21T01:00:00Z'),
+  })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret', hostName: '测试主播', image: 'https://example.com/a.png', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10',
+  })
+  const roleA = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(roleA, { hostName: '主播A', image: 'https://example.com/a.png', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true })
+  store.saveSchedule({
+    enabled: false, startTime: '09:00', endTime: '22:00', timezone: 'Asia/Shanghai',
+    plans: [{ id: 'hosta', kind: 'weekly', roleId: roleA, weekdays: [1], startTime: '08:00', endTime: '10:00', enabled: true }],
+  })
+  const room = createLiveRoom({
+    openSession: async () => ({
+      sessionId: 'sess_1', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {},
+    }),
+  })
+  const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [] })
+  const base = await listen(server)
+  const preview = await fetch(base + '/api/admin/temp-live/preview', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00' }),
+  })
+  assert.equal(preview.status, 200)
+  assert.equal((await preview.json()).conflicts[0].planId, 'hosta')
+  await fetch(base + '/api/live', { method: 'POST' })
+  assert.equal(room.getState().status, 'live')
+  const blocked = await fetch(base + '/api/admin/temp-live', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00' }),
+  })
+  assert.equal(blocked.status, 409)
+  assert.equal((await blocked.json()).error, '排期冲突')
+  const started = await fetch(base + '/api/admin/temp-live', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00', confirmConflicts: true }),
+  })
+  assert.equal(started.status, 200)
+  assert.equal(store.loadSchedule().tempLive.source, 'tools')
+  assert.equal(room.getState().status, 'live')
+  const live = await (await fetch(base + '/api/live')).json()
+  assert.equal(live.hostName, store.loadToolsGuhwoo().hostName)
+})
+
+test('temporary live for a role opens that role image and faces', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({
+    dataDir: path.join(root, 'data'),
+    projectRoot: root,
+    now: () => new Date('2026-12-21T05:43:00Z'),
+  })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret', hostName: '测试主播', image: 'https://example.com/tools.png', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10',
+  })
+  const roleA = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(roleA, {
+    hostName: '草稿角色',
+    image: 'https://example.com/draft.webp',
+    description: '外貌',
+    voice: '声音',
+    persona: '人设',
+    gender: '女', published: true,
+    active: true,
+    faces: [
+      { name: '差分1', image: 'data:image/jpeg;base64,YQ==', opening: true },
+      { name: '卧室', image: 'data:image/jpeg;base64,YQ==', opening: false },
+    ],
+  })
+  const roleB = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(roleB, {
+    hostName: '豆包',
+    description: '外貌',
+    voice: '声音',
+    persona: '人设',
+    gender: '女', published: true,
+    faces: [
+      { name: '厨房', image: 'data:image/jpeg;base64,Yg==', opening: false },
+      { name: '扑克牌', image: 'data:image/png;base64,aGVsbG8=', opening: true },
+    ],
+  })
+  let opened = null
+  const room = createLiveRoom({
+    openSession: async (config) => {
+      const liveScenes = store.prepareLiveScenes()
+      opened = { image: config.image, hostName: config.hostName, startImage: liveScenes.startImage, scenes: liveScenes.scenes }
+      return {
+        sessionId: 'sess_role', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {},
+      }
+    },
+  })
+  const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [] })
+  const base = await listen(server)
+  const started = await fetch(base + '/api/admin/temp-live', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'role', roleId: roleB, startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
+  })
+  assert.equal(started.status, 200)
+  assert.equal(opened.image, 'data:image/png;base64,aGVsbG8=')
+  assert.equal(opened.hostName, '豆包')
+  assert.equal(opened.startImage, '')
+  assert.equal(opened.scenes[0].description, '厨房')
+  assert.equal(opened.scenes.length, 1)
+  assert.equal(store.loadOfficialGuhwoo().image, 'data:image/png;base64,aGVsbG8=')
+})
+
 test('a later viewer receives danmaku that is still on screen', async () => {
   let clock = 1_000_000
   const { base } = await start((token) => token === 'token-1'
@@ -280,6 +549,7 @@ test('a later viewer receives danmaku that is still on screen', async () => {
     now: () => clock,
     chargeDanmaku: async () => ({ tier: 'green', seconds: 30, price: 20, name: '绿色弹幕' }),
   })
+  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
   const speaker = await openSocket(base)
   speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
   await nextMessage(speaker)
@@ -302,6 +572,7 @@ test('a later viewer receives danmaku that is still on screen', async () => {
   await new Promise((resolve) => setTimeout(resolve, 50))
   assert.deepEqual(lateMessages.filter((message) => message.type === 'danmaku'), [{
     type: 'danmaku',
+    id: 'danmaku-key-1',
     nickname: '小明',
     avatarUrl: 'https://cdn.example/a.png',
     text: '还在',
@@ -313,4 +584,503 @@ test('a later viewer receives danmaku that is still on screen', async () => {
   speaker.close()
   expired.close()
   late.close()
+})
+
+test('starting a new live does not replay the previous danmaku', async () => {
+  let clock = 2_000_000
+  const { base } = await start((token) => token === 'token-1'
+    ? { id: 'user-1', nickname: '小明', avatarUrl: 'https://cdn.example/a.png' }
+    : null, {
+    now: () => clock,
+    chargeDanmaku: async () => ({ tier: 'green', seconds: 30, price: 20, name: '绿色弹幕' }),
+  })
+  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
+  const speaker = await openSocket(base)
+  speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
+  await nextMessage(speaker)
+  speaker.send(JSON.stringify({ type: 'chat', text: '上一场弹幕', itemId: 'green-1', idempotencyKey: 'danmaku-key-prev' }))
+  await waitFor(speaker, 'chat')
+  await fetch(base + '/api/live', { method: 'DELETE', headers: { authorization: 'Bearer secret' } })
+  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
+  const late = await openSocket(base)
+  const lateMessages = []
+  late.on('message', (data) => lateMessages.push(JSON.parse(data.toString())))
+  late.send(JSON.stringify({ type: 'watch' }))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(lateMessages.some((message) => message.type === 'danmaku'), false)
+  speaker.close()
+  late.close()
+})
+
+test('admin live reports tools test separately from official live', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({
+    dataDir: path.join(root, 'data'),
+    projectRoot: root,
+    now: () => new Date('2026-12-21T05:43:00Z'),
+  })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret', hostName: '测试主播', image: 'https://example.com/tools.png', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10',
+  })
+  const roleId = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(roleId, { hostName: '正式主播', image: 'https://example.com/role.png', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true })
+  const room = createLiveRoom({
+    openSession: async () => ({
+      sessionId: 'sess_1', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {},
+    }),
+  })
+  const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [] })
+  const base = await listen(server)
+  const started = await fetch(base + '/api/admin/temp-live', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
+  })
+  assert.equal(started.status, 200)
+  const live = await (await fetch(base + '/api/admin/live')).json()
+  assert.equal(live.status, 'live')
+  assert.equal(live.source, 'tools')
+  await fetch(base + '/api/live', { method: 'DELETE' })
+  const official = await fetch(base + '/api/admin/temp-live', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'role', roleId, startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
+  })
+  assert.equal(official.status, 200)
+  const officialLive = await (await fetch(base + '/api/admin/live')).json()
+  assert.equal(officialLive.status, 'live')
+  assert.equal(officialLive.source, 'role')
+})
+
+test('role test stays off the public live', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_official', testApiKey: 'gw_live_testkey' })
+  store.saveGuhwoo({ hostName: '豆包', image: 'https://example.com/doubao.jpg', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10' })
+  const activeId = store.createRole().roles[0].id
+  store.saveRole(activeId, { hostName: '豆包', image: 'https://example.com/doubao.jpg', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true })
+  const draftId = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(draftId, { hostName: '新角色', image: 'https://example.com/new.jpg', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: false })
+  const opened = []
+  function roomFor(playbackPath) {
+    return createLiveRoom({
+      playbackPath,
+      openSession: async (config) => {
+        opened.push({ apiKey: config.apiKey, image: config.image, playbackPath })
+        return { sessionId: 'sess', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {} }
+      },
+    })
+  }
+  const room = roomFor('/media/live.flv')
+  const roleTest = roomFor('/media/role-test.flv')
+  await room.start(store.loadOfficialGuhwoo())
+  const server = createApp({
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, roleTest,
+    voices: async () => [],
+    media: { httpPort: 8000, streamName: () => store.loadGuhwoo().streamKey, testStreamName: () => store.loadAccount().testStreamKey },
+  })
+  const base = await listen(server)
+  const started = await fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roleId: draftId }) })
+  const body = await started.json()
+  assert.equal(started.status, 200)
+  assert.equal(body.status, 'live')
+  assert.equal(body.playbackUrl, '/media/role-test.flv')
+  assert.equal(body.hostName, '新角色')
+  assert.equal(opened.at(-1).apiKey, 'gw_live_testkey')
+  assert.equal(opened.at(-1).image, 'https://example.com/new.jpg')
+  const official = await fetch(base + '/api/live').then((response) => response.json())
+  assert.equal(official.status, 'live')
+  assert.equal(official.hostName, '豆包')
+  assert.equal(official.playbackUrl, '/media/live.flv')
+  assert.equal(store.listRoles().roles.find((role) => role.active).name, '豆包')
+})
+
+test('role test chat reaches the host without charging', async () => {
+  const sent = []
+  let listener = () => {}
+  const charges = []
+  const refunds = []
+  const roleTest = createLiveRoom({
+    playbackPath: '/media/role-test.flv',
+    dialoguePolicy: 'reading',
+    onRead: async () => { charges.push('read') },
+    onReturn: () => { refunds.push('return') },
+    openSession: async () => ({
+      sessionId: 'sess',
+      ready: async () => {},
+      userText: async (text) => { sent.push(text) },
+      subscribe(fn) { listener = fn; return () => {} },
+      close: async () => {},
+    }),
+  })
+  await roleTest.start({ apiKey: 'gw', image: 'https://example.com/a.jpg', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10', streamKey: 'testkey' })
+  const server = createApp({
+    store: { roleTestConfig() { return {} } },
+    adminToken: '',
+    allowedOrigins: ['http://localhost:5173'],
+    room: createLiveRoom({ openSession: async () => { throw new Error('official') } }),
+    roleTest,
+    voices: async () => [],
+  })
+  const base = await listen(server)
+  const low = await fetch(base + '/api/admin/role-test/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '低档', tier: 'blue', seconds: 30, price: 1 }) })
+  const high = await fetch(base + '/api/admin/role-test/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '高档', tier: 'red', seconds: 30, price: 9 }) })
+  assert.equal(low.status, 200)
+  assert.equal(high.status, 200)
+  assert.deepEqual(sent, ['低档'])
+  listener({ type: 'speech.started', say: '收到低档', start: 0, end: 0 })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(sent, ['低档', '高档'])
+  assert.deepEqual(charges, ['read', 'read'])
+  assert.deepEqual(refunds, [])
+  assert.equal(roleTest.getState().caption, '收到低档')
+  assert.equal(roleTest.getState().chats.some((item) => item.text === '高档'), true)
+  const highLine = roleTest.getState().chats.find((item) => item.text === '高档')
+  assert.equal(highLine.nickname, '测试')
+  assert.equal(highLine.tier, 'red')
+  assert.equal(highLine.price, 9)
+  assert.equal(highLine.seconds, 30)
+  assert.equal(Number.isInteger(highLine.sentAt), true)
+})
+
+test('overlapping role test starts do not open a second Guhwoo session', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_official', testApiKey: 'gw_live_testkey' })
+  store.saveGuhwoo({ hostName: '豆包', image: 'https://example.com/doubao.jpg', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10' })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, { hostName: '豆包', image: 'https://example.com/doubao.jpg', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true })
+  let open = 0
+  let created = 0
+  const roleTest = createLiveRoom({
+    playbackPath: '/media/role-test.flv',
+    openSession: async () => {
+      if (open >= 1) throw Object.assign(new Error('your plan allows 1 concurrent session(s)'), { status: 429 })
+      open += 1
+      created += 1
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      return {
+        sessionId: `sess_${created}`,
+        ready: async () => {},
+        userText: async () => {},
+        subscribe: () => () => {},
+        close: async () => { open -= 1 },
+      }
+    },
+  })
+  const server = createApp({
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'],
+    room: createLiveRoom({ openSession: async () => { throw new Error('official') } }),
+    roleTest,
+    voices: async () => [],
+  })
+  const base = await listen(server)
+  const body = JSON.stringify({ roleId })
+  const [first, second] = await Promise.all([
+    fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body }),
+    fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body }),
+  ])
+  const firstBody = await first.json()
+  const secondBody = await second.json()
+  assert.equal(first.status, 200)
+  assert.equal(second.status, 200)
+  assert.equal(firstBody.status, 'live')
+  assert.equal(secondBody.status, 'live')
+  assert.equal(created, 2)
+  assert.equal(open, 1)
+  await fetch(base + '/api/admin/role-test', { method: 'DELETE' })
+})
+
+test('role test status lists SDK stages while the session is starting', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret', testApiKey: 'gw_live_testkey' })
+  store.saveGuhwoo({ hostName: '豆包', image: 'https://example.com/doubao.jpg', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10' })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, { hostName: '新角色', image: 'https://example.com/new.jpg', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: false })
+  let release
+  const waiting = new Promise((resolve) => { release = resolve })
+  const room = createLiveRoom({
+    openSession: async () => ({ sessionId: 'official', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {} }),
+  })
+  const roleTest = createLiveRoom({
+    playbackPath: '/media/role-test.flv',
+    openSession: async (config) => {
+      config.onProgress?.('正在创建会话')
+      await waiting
+      config.onEvent?.({ type: 'session.ready' })
+      return { sessionId: 'sess', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {} }
+    },
+  })
+  const server = createApp({
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, roleTest, voices: async () => [],
+  })
+  const base = await listen(server)
+  const pending = fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roleId }) })
+  try {
+    let mid = null
+    for (let i = 0; i < 40; i += 1) {
+      mid = await fetch(base + '/api/admin/role-test').then((response) => response.json())
+      if (mid.status === 'starting') break
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(mid.status, 'starting')
+    assert.equal(mid.playbackUrl, null)
+    assert.equal((mid.stages || []).some((item) => item.text === '正在创建会话'), true)
+    release()
+    const started = await pending
+    const body = await started.json()
+    assert.equal(started.status, 200)
+    assert.equal(body.status, 'live')
+    assert.equal((body.stages || []).some((item) => item.text === '真正在开播'), true)
+  } finally {
+    release()
+    await pending.catch(() => {})
+  }
+})
+
+test('official live status lists SDK stages while temp live is starting', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({
+    dataDir: path.join(root, 'data'),
+    projectRoot: root,
+    now: () => new Date('2026-12-21T05:43:00Z'),
+  })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret', hostName: '正式主播', image: 'https://example.com/role.png', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10',
+  })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, { hostName: '正式主播', image: 'https://example.com/role.png', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true })
+  let release
+  const waiting = new Promise((resolve) => { release = resolve })
+  const room = createLiveRoom({
+    openSession: async (config) => {
+      config.onProgress?.('正在创建会话')
+      await waiting
+      config.onEvent?.({ type: 'session.ready' })
+      return { sessionId: 'sess', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {} }
+    },
+  })
+  const server = createApp({
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [],
+  })
+  const base = await listen(server)
+  const pending = fetch(base + '/api/admin/temp-live', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'role', roleId, startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
+  })
+  try {
+    let mid = null
+    for (let i = 0; i < 40; i += 1) {
+      mid = await fetch(base + '/api/admin/live').then((response) => response.json())
+      if (mid.status === 'starting') break
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(mid.status, 'starting')
+    assert.equal((mid.stages || []).some((item) => item.text === '正在创建会话'), true)
+    release()
+    const started = await pending
+    const body = await started.json()
+    assert.equal(started.status, 200)
+    const live = await fetch(base + '/api/admin/live').then((response) => response.json())
+    assert.equal(live.status, 'live')
+    assert.equal((live.stages || []).some((item) => item.text === '真正在开播'), true)
+    assert.equal((body.stages || live.stages || []).some((item) => item.text === '真正在开播'), true)
+  } finally {
+    release()
+    await pending.catch(() => {})
+    server.close()
+  }
+})
+
+test('starting another role stops the current test before opening a new session', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_official', testApiKey: 'gw_live_testkey' })
+  store.saveGuhwoo({ hostName: '豆包', image: 'https://example.com/doubao.jpg', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10' })
+  const firstId = store.createRole().roles[0].id
+  store.saveRole(firstId, { hostName: '豆包', image: 'https://example.com/doubao.jpg', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true })
+  const secondId = store.createRole().roles.find((role) => role.id !== firstId).id
+  store.saveRole(secondId, { hostName: '新角色', image: 'https://example.com/new.jpg', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: false })
+  let held = 0
+  let peak = 0
+  const opened = []
+  const roleTest = createLiveRoom({
+    playbackPath: '/media/role-test.flv',
+    openSession: async (config) => {
+      if (held > 0) throw Object.assign(new Error('your plan allows 1 concurrent session(s)'), { status: 429 })
+      held += 1
+      peak = Math.max(peak, held)
+      opened.push(config.hostName)
+      return {
+        sessionId: `sess_${opened.length}`,
+        ready: async () => {},
+        userText: async () => {},
+        subscribe: () => () => {},
+        close: async () => { setTimeout(() => { held -= 1 }, 40) },
+      }
+    },
+  })
+  const server = createApp({
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'],
+    room: createLiveRoom({ openSession: async () => { throw new Error('official') } }),
+    roleTest,
+    voices: async () => [],
+  })
+  const base = await listen(server)
+  const first = await fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roleId: firstId }) })
+  assert.equal(first.status, 200)
+  const second = await fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roleId: secondId }) })
+  const body = await second.json()
+  assert.equal(second.status, 200)
+  assert.equal(body.status, 'live')
+  assert.equal(body.hostName, '新角色')
+  assert.equal(body.roleId, secondId)
+  assert.equal(peak, 1)
+  assert.deepEqual(opened, ['豆包', '新角色'])
+  const state = await fetch(base + '/api/admin/role-test').then((response) => response.json())
+  assert.equal(state.status, 'live')
+  assert.equal(state.roleId, secondId)
+  assert.equal(state.hostName, '新角色')
+})
+
+test('role test refuses to share the official key while official live is running', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_same', testApiKey: 'gw_live_same' })
+  store.saveGuhwoo({ hostName: '豆包', image: 'https://example.com/doubao.jpg', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10' })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, { hostName: '豆包', image: 'https://example.com/doubao.jpg', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true })
+  const room = createLiveRoom({
+    openSession: async () => ({ sessionId: 'official', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {} }),
+  })
+  await room.start(store.loadOfficialGuhwoo())
+  let opened = 0
+  const roleTest = createLiveRoom({
+    playbackPath: '/media/role-test.flv',
+    openSession: async () => { opened += 1; throw new Error('should not open') },
+  })
+  const server = createApp({
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, roleTest, voices: async () => [],
+  })
+  const base = await listen(server)
+  const started = await fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roleId }) })
+  const body = await started.json()
+  assert.equal(started.status, 409)
+  assert.match(body.error, /同一把|测试 key|并发/)
+  assert.equal(opened, 0)
+  assert.equal(room.getState().status, 'live')
+})
+
+test('role test stops itself 5 seconds after the admin page stops watching', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret', testApiKey: 'gw_live_testkey' })
+  store.saveGuhwoo({ hostName: '豆包', image: 'https://example.com/doubao.jpg', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10' })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, { hostName: '新角色', image: 'https://example.com/new.jpg', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: false })
+  const room = createLiveRoom({
+    openSession: async () => ({ sessionId: 'official', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {} }),
+  })
+  const roleTest = createLiveRoom({
+    playbackPath: '/media/role-test.flv',
+    openSession: async () => ({ sessionId: 'sess', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {} }),
+  })
+  const server = createApp({
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, roleTest, voices: async () => [],
+  })
+  const base = await listen(server)
+  const started = await fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roleId }) })
+  assert.equal(started.status, 200)
+  assert.equal(roleTest.getState().status, 'live')
+  await fetch(base + '/api/admin/role-test')
+  await new Promise((resolve) => setTimeout(resolve, 3500))
+  assert.equal(roleTest.getState().status, 'live')
+  await new Promise((resolve) => setTimeout(resolve, 2500))
+  assert.equal(roleTest.getState().status, 'idle')
+})
+
+test('blocked viewer chat is not broadcast', async () => {
+  const { base } = await start((token) => token === 'token-1' ? { id: 'user-1', nickname: '小明', avatarUrl: '' } : null, {
+    moderateChat: async (text) => ({ allow: text !== '坏评论' }),
+  })
+  await fetch(base + '/api/live', { method: 'POST' })
+  const guest = await openSocket(base)
+  const speaker = await openSocket(base)
+  guest.send(JSON.stringify({ type: 'watch' }))
+  speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
+  await Promise.all([nextMessage(guest), nextMessage(speaker)])
+  const denied = waitFor(speaker, 'error')
+  let seen = false
+  guest.on('message', (data) => {
+    if (JSON.parse(data.toString()).type === 'chat') seen = true
+  })
+  try {
+    speaker.send(JSON.stringify({ type: 'chat', text: '坏评论' }))
+    assert.equal((await denied).error, '评论未通过审核')
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.equal(seen, false)
+    const chatPromise = waitFor(guest, 'chat')
+    speaker.send(JSON.stringify({ type: 'chat', text: '大家好' }))
+    assert.equal((await chatPromise).text, '大家好')
+  } finally {
+    guest.close()
+    speaker.close()
+  }
+})
+
+test('paid danmaku is moderated before quoting', async () => {
+  const quotes = []
+  const { base } = await start((token) => token === 'token-1' ? { id: 'user-1', nickname: '小明', avatarUrl: '' } : null, {
+    moderateChat: async (text) => ({ allow: text !== '坏弹幕' }),
+    quoteDanmaku: async (token, body) => {
+      quotes.push(body)
+      return { balance: 70, currency: 'diamonds', tier: 'green', seconds: 90, price: 30, name: '绿色弹幕' }
+    },
+    collectDanmaku: async () => ({ balance: 70, currency: 'diamonds', tier: 'green', seconds: 90, price: 30, name: '绿色弹幕' }),
+    releaseDanmaku: async () => ({ balance: 100, currency: 'diamonds' }),
+  })
+  await fetch(base + '/api/live', { method: 'POST' })
+  const speaker = await openSocket(base)
+  speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
+  await nextMessage(speaker)
+  const denied = waitFor(speaker, 'error')
+  try {
+    speaker.send(JSON.stringify({ type: 'chat', text: '坏弹幕', itemId: 'green-1', idempotencyKey: 'danmaku-key-block' }))
+    assert.equal((await denied).error, '评论未通过审核')
+    assert.equal(quotes.length, 0)
+  } finally {
+    speaker.close()
+  }
+})
+
+test('moderation failure still broadcasts the comment', async () => {
+  const { base } = await start((token) => token === 'token-1' ? { id: 'user-1', nickname: '小明', avatarUrl: '' } : null, {
+    moderateChat: async () => { throw new Error('tencent down') },
+  })
+  await fetch(base + '/api/live', { method: 'POST' })
+  const guest = await openSocket(base)
+  const speaker = await openSocket(base)
+  guest.send(JSON.stringify({ type: 'watch' }))
+  speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
+  await Promise.all([nextMessage(guest), nextMessage(speaker)])
+  const chatPromise = waitFor(guest, 'chat')
+  try {
+    speaker.send(JSON.stringify({ type: 'chat', text: '审核挂了也要发出' }))
+    assert.equal((await chatPromise).text, '审核挂了也要发出')
+  } finally {
+    guest.close()
+    speaker.close()
+  }
+})
+
+test('role test chat stays off the viewer moderation hook', () => {
+  const index = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const http = fs.readFileSync(new URL('../src/http.js', import.meta.url), 'utf8')
+  const roleChat = http.slice(http.indexOf('/api/admin/role-test/chat'), http.indexOf('/api/funloom'))
+  assert.match(index, /moderateChat:/)
+  assert.equal(roleChat.includes('moderateChat'), false)
 })

@@ -2,26 +2,29 @@ import { api } from './api.js'
 import { playPlatformStream } from './flvPlayer.js'
 import { diamondLabel } from './giftCopy.js'
 import { roleStatusText } from './roleStatus.js'
+import { fitRolePhone, hideRoleTestProgress, pauseRoleTestRoom, resumeRoleTestRoom, showRoleTestProgress, startRoleTestRoom, stopRoleTestRoom } from './roleTestRoom.js'
 
-const tokenInput = document.querySelector<HTMLInputElement>('#token')!
-const applyToken = document.querySelector<HTMLButtonElement>('#apply-token')!
-const error = document.querySelector<HTMLElement>('#error')!
+const toast = document.querySelector<HTMLElement>('#toast')!
 const basicForm = document.querySelector<HTMLFormElement>('#basic')!
+const tmsForm = document.querySelector<HTMLFormElement>('#tms')!
+const tmsSecretMask = document.querySelector<HTMLElement>('#tms-secret-mask')!
 const funloomForm = document.querySelector<HTMLFormElement>('#funloom')!
 const guhwooForm = document.querySelector<HTMLFormElement>('#guhwoo')!
 const scheduleState = document.querySelector<HTMLElement>('#schedule-state')!
 const tabRoles = document.querySelector<HTMLButtonElement>('#tab-roles')!
+const tabRoom = document.querySelector<HTMLButtonElement>('#tab-room')!
 const tabBasic = document.querySelector<HTMLButtonElement>('#tab-basic')!
-const tabFunloom = document.querySelector<HTMLButtonElement>('#tab-funloom')!
-const tabGuhwoo = document.querySelector<HTMLButtonElement>('#tab-guhwoo')!
+const tabLibrary = document.querySelector<HTMLButtonElement>('#tab-library')!
+const tabTools = document.querySelector<HTMLButtonElement>('#tab-tools')!
 const tabProducts = document.querySelector<HTMLButtonElement>('#tab-products')!
 const panelRoles = document.querySelector<HTMLElement>('#panel-roles')!
+const panelRoom = document.querySelector<HTMLElement>('#panel-room')!
 const panelBasic = document.querySelector<HTMLElement>('#panel-basic')!
-const panelFunloom = document.querySelector<HTMLElement>('#panel-funloom')!
-const panelGuhwoo = document.querySelector<HTMLElement>('#panel-guhwoo')!
+const panelLibrary = document.querySelector<HTMLElement>('#panel-library')!
+const panelTools = document.querySelector<HTMLElement>('#panel-tools')!
 const panelProducts = document.querySelector<HTMLElement>('#panel-products')!
-const panels = { roles: panelRoles, basic: panelBasic, funloom: panelFunloom, guhwoo: panelGuhwoo, products: panelProducts }
-const tabs = { roles: tabRoles, basic: tabBasic, funloom: tabFunloom, guhwoo: tabGuhwoo, products: tabProducts }
+const panels = { roles: panelRoles, room: panelRoom, basic: panelBasic, library: panelLibrary, tools: panelTools, products: panelProducts }
+const tabs = { roles: tabRoles, room: tabRoom, basic: tabBasic, library: tabLibrary, tools: tabTools, products: tabProducts }
 const roleCards = document.querySelector<HTMLElement>('#role-cards')!
 const rolesEmpty = document.querySelector<HTMLElement>('#roles-empty')!
 const roleOverview = document.querySelector<HTMLElement>('#role-overview')!
@@ -30,21 +33,28 @@ const newRole = document.querySelector<HTMLButtonElement>('#new-role')!
 const backRoles = document.querySelector<HTMLButtonElement>('#back-roles')!
 let editingRoleId = ''
 let editorActive = false
-type RoleReplay = { title: string, seconds: number }
-type RoleFace = { name: string, image: string, opening: boolean, targets: string[], condition: string, maxRounds: string }
+type RoleReplay = { id: string, title: string, seconds: number, shown?: boolean, source?: string, startedAt?: string }
+type RoleFace = { id?: string, name: string, image: string, opening: boolean, targets: string[], condition: string, maxRounds: string }
 let editorReplays: RoleReplay[] = []
 let editorFaces: RoleFace[] = []
 let faceFileIndex = -1
+let savedSnapshot = ''
+let roleTestRunning = false
+let roleTestSeq = 0
+let roleTestPoll = 0
+let roleTestLeaveTimer = 0
 const productRows = document.querySelector<HTMLElement>('#product-rows')!
 const productsEmpty = document.querySelector<HTMLElement>('#products-empty')!
-const productsError = document.querySelector<HTMLElement>('#products-error')!
+const productsLoading = document.querySelector<HTMLElement>('#products-loading')!
 const saveProducts = document.querySelector<HTMLButtonElement>('#save-products')!
+let toastTimer = 0
 
 function showConfig(name: keyof typeof panels) {
   for (const key of Object.keys(panels) as Array<keyof typeof panels>) {
     panels[key].hidden = key !== name
     tabs[key].setAttribute('aria-selected', String(key === name))
   }
+  syncRoleTestPresence()
 }
 
 function renderRoles(roles: { id: string, name: string, image: string, published: boolean, active: boolean }[]) {
@@ -89,83 +99,139 @@ async function loadRoles() {
   renderRoles(roles)
   return roles
 }
-const savedVideos = document.querySelector<HTMLElement>('#saved-videos-list')!
-const savedVideosEmpty = document.querySelector<HTMLElement>('#saved-videos-empty')!
-let savedVideoKey = ''
+const libraryGroups = document.querySelector<HTMLElement>('#library-groups')!
+const libraryEmpty = document.querySelector<HTMLElement>('#library-empty')!
+let libraryKey = ''
 
-function formatSavedVideo(video: { startedAt: string, size: number }) {
+type LibraryClip = { id: string, startedAt: string, size: number, seconds?: number, shown: boolean, title?: string, source?: string }
+type LibraryGroup = { id: string, name: string, kind: string, recordings: LibraryClip[] }
+
+function isFlvReplay(id: string) {
+  return id.toLowerCase().endsWith('.flv')
+}
+
+function stopReplayPreview(video: HTMLVideoElement) {
+  video.pause()
+  video.removeAttribute('src')
+  video.load()
+}
+
+function replayPreview(id: string, className: string) {
+  const thumb = document.createElement('button')
+  thumb.type = 'button'
+  thumb.className = className
+  thumb.textContent = '▶'
+  thumb.setAttribute('aria-label', '播放回放')
+  if (isFlvReplay(id)) return thumb
+  thumb.addEventListener('click', (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    for (const other of document.querySelectorAll<HTMLVideoElement>('video.library-thumb, video.replay-thumb')) {
+      stopReplayPreview(other)
+    }
+    const preview = document.createElement('video')
+    preview.className = className
+    preview.controls = true
+    preview.playsInline = true
+    preview.preload = 'auto'
+    preview.src = `/api/admin/recordings/file/${encodeURIComponent(id)}`
+    thumb.replaceWith(preview)
+    preview.play().catch(() => {})
+  })
+  return thumb
+}
+
+function formatSavedVideo(video: { startedAt: string, size: number, seconds?: number, source?: string }) {
   const date = new Date(video.startedAt)
   const clock = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
   const size = video.size < 1024 * 1024
     ? `${Math.max(1, Math.round(video.size / 1024))} KB`
     : `${(video.size / 1024 / 1024).toFixed(1)} MB`
-  return `${date.getMonth() + 1}月${date.getDate()}日 ${clock} · ${size}`
+  const length = video.seconds ? ` · ${Math.floor(video.seconds / 60)}:${String(video.seconds % 60).padStart(2, '0')}` : ''
+  const source = video.source === 'upload' ? '上传' : '录制'
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${clock}${length} · ${size} · ${source}`
 }
 
-function renderSavedVideos(videos: { id: string, startedAt: string, size: number, shown: boolean, title?: string }[]) {
-  savedVideoKey = JSON.stringify(videos)
-  savedVideos.replaceChildren()
-  savedVideosEmpty.hidden = videos.length > 0
-  for (const video of videos) {
-    const item = document.createElement('li')
-    item.className = 'saved-video'
-    const label = document.createElement('p')
-    label.textContent = formatSavedVideo(video)
-    const title = document.createElement('input')
-    title.type = 'text'
-    title.maxLength = 32
-    title.placeholder = '回放标题'
-    title.value = video.title || ''
-    title.setAttribute('aria-label', '回放标题')
-    const actions = document.createElement('div')
-    actions.className = 'row'
-    const saveTitle = document.createElement('button')
-    saveTitle.type = 'button'
-    saveTitle.dataset.action = 'title'
-    saveTitle.dataset.id = video.id
-    saveTitle.textContent = '保存标题'
-    const show = document.createElement('button')
-    show.type = 'button'
-    show.dataset.action = 'show'
-    show.dataset.id = video.id
-    show.dataset.shown = String(video.shown)
-    show.textContent = video.shown ? '取消回放' : '显示在回放区'
-    const remove = document.createElement('button')
-    remove.type = 'button'
-    remove.dataset.action = 'delete'
-    remove.dataset.id = video.id
-    remove.textContent = '删除'
-    actions.append(saveTitle, show, remove)
-    item.append(label, title, actions)
-    savedVideos.append(item)
+function renderLibrary(groups: LibraryGroup[]) {
+  libraryKey = JSON.stringify(groups)
+  libraryGroups.replaceChildren()
+  const count = groups.reduce((sum, group) => sum + (group.recordings || []).length, 0)
+  libraryEmpty.hidden = count > 0
+  for (const group of groups) {
+    const section = document.createElement('section')
+    section.className = 'library-group'
+    const heading = document.createElement('h3')
+    heading.textContent = group.name || (group.kind === 'uncategorized' ? '未分类' : '已删除角色')
+    section.append(heading)
+    const cards = document.createElement('div')
+    cards.className = 'library-cards'
+    for (const video of group.recordings || []) {
+      const item = document.createElement('article')
+      item.className = 'library-card'
+      const preview = replayPreview(video.id, 'library-thumb')
+      const label = document.createElement('h3')
+      label.textContent = video.title || formatSavedVideo(video)
+      const meta = document.createElement('p')
+      meta.textContent = video.title
+        ? `${formatSavedVideo(video)} · ${video.shown ? '已显示' : '未显示'}`
+        : (video.shown ? '已显示' : '未显示')
+      const title = document.createElement('input')
+      title.type = 'text'
+      title.maxLength = 32
+      title.placeholder = '回放标题'
+      title.value = video.title || ''
+      title.setAttribute('aria-label', '回放标题')
+      const actions = document.createElement('div')
+      actions.className = 'library-actions'
+      const saveTitle = document.createElement('button')
+      saveTitle.type = 'button'
+      saveTitle.dataset.action = 'title'
+      saveTitle.dataset.id = video.id
+      saveTitle.textContent = '保存标题'
+      const show = document.createElement('button')
+      show.type = 'button'
+      show.dataset.action = 'show'
+      show.dataset.id = video.id
+      show.dataset.shown = String(video.shown)
+      show.textContent = video.shown ? '取消显示' : '显示'
+      const remove = document.createElement('button')
+      remove.type = 'button'
+      remove.dataset.action = 'delete'
+      remove.dataset.id = video.id
+      remove.textContent = '删除'
+      actions.append(saveTitle, show, remove)
+      item.append(preview, label, meta, title, actions)
+      cards.append(item)
+    }
+    section.append(cards)
+    libraryGroups.append(section)
   }
 }
 
-savedVideos.addEventListener('click', async (event) => {
+libraryGroups.addEventListener('click', async (event) => {
   const button = (event.target as HTMLElement).closest('button')
   if (!button?.dataset.id || !button.dataset.action) return
   try {
     if (button.dataset.action === 'delete' && !window.confirm('删除这个录像？')) return
-    const titleInput = button.closest('li')?.querySelector('input')
+    const titleInput = button.closest('article')?.querySelector('input')
     const body = button.dataset.action === 'delete'
       ? await client().deleteRecording(button.dataset.id)
       : button.dataset.action === 'title'
         ? await client().setRecordingTitle(button.dataset.id, titleInput?.value || '')
         : await client().showRecording(button.dataset.id, button.dataset.shown !== 'true')
-    renderSavedVideos(body.recordings || [])
+    renderLibrary(body.groups || [])
     showNote(button.dataset.action === 'delete' ? '录像已删除' : '回放设置已保存')
   } catch (reason) {
     showError(reason)
   }
 })
 
-async function refreshSavedVideos() {
-  if (!tokenInput.value) return
+async function refreshLibrary() {
   const body = await client().recordings()
-  const videos = body.recordings || []
-  const key = JSON.stringify(videos)
-  if (key === savedVideoKey) return
-  renderSavedVideos(videos)
+  const groups = body.groups || []
+  const key = JSON.stringify(groups)
+  if (key === libraryKey) return
+  renderLibrary(groups)
 }
 
 tabRoles.addEventListener('click', () => {
@@ -173,29 +239,56 @@ tabRoles.addEventListener('click', () => {
   showRoleOverview()
   loadRoles().catch((reason) => showError(reason))
 })
+tabRoom.addEventListener('click', () => {
+  showConfig('room')
+  paintRoom().catch((reason) => showError(reason))
+})
 tabBasic.addEventListener('click', () => {
   showConfig('basic')
-  refreshSavedVideos().catch(() => {})
 })
-tabFunloom.addEventListener('click', () => showConfig('funloom'))
-tabGuhwoo.addEventListener('click', () => showConfig('guhwoo'))
+tabLibrary.addEventListener('click', () => {
+  showConfig('library')
+  refreshLibrary().catch((reason) => showError(reason))
+})
+tabTools.addEventListener('click', () => showConfig('tools'))
 tabProducts.addEventListener('click', () => {
   showConfig('products')
-  loadProducts().catch((reason) => { productsError.textContent = reason instanceof Error ? reason.message : '弹幕暂时无法加载' })
+  loadProducts().catch((reason) => showError(reason instanceof Error ? reason : new Error('弹幕暂时无法加载')))
 })
 
 async function loadProducts() {
-  productsError.textContent = ''
-  const body = await client().getProducts()
-  const items = body.items || []
+  productsLoading.hidden = false
+  productsEmpty.hidden = true
+  try {
+    const body = await client().getProducts()
+    fillProductRows(body.items || [])
+    productsLoading.hidden = true
+  } catch (reason) {
+    productsLoading.hidden = true
+    throw reason
+  }
+}
+
+function fillProductRows(items: { itemId: string, name: string, exchangePrice: number, enabled?: boolean, seconds?: number }[]) {
   productRows.replaceChildren()
   productsEmpty.hidden = items.length > 0
   for (const item of items) {
-    const row = document.createElement('tr')
+    const card = document.createElement('article')
+    card.className = 'product-card'
+    card.dataset.itemId = item.itemId
+    const name = document.createElement('h3')
+    name.textContent = item.name
+    const price = document.createElement('p')
+    price.textContent = diamondLabel(item.exchangePrice)
+    const enable = document.createElement('label')
+    enable.className = 'product-enable'
     const shelf = document.createElement('input')
     shelf.type = 'checkbox'
     shelf.checked = item.enabled === true
     shelf.dataset.role = 'enabled'
+    enable.append(shelf, document.createTextNode(' 启用'))
+    const duration = document.createElement('label')
+    duration.textContent = '时长（秒）'
     const seconds = document.createElement('input')
     seconds.type = 'number'
     seconds.min = '0'
@@ -203,35 +296,29 @@ async function loadProducts() {
     seconds.step = '1'
     seconds.value = String(Number.isInteger(item.seconds) ? item.seconds : 0)
     seconds.dataset.role = 'seconds'
-    row.dataset.itemId = item.itemId
-    const cells = [shelf, item.name, diamondLabel(item.exchangePrice), seconds]
-    for (const cell of cells) {
-      const td = document.createElement('td')
-      if (typeof cell === 'string') td.textContent = cell
-      else td.append(cell)
-      row.append(td)
-    }
-    productRows.append(row)
+    duration.append(seconds)
+    card.append(name, price, enable, duration)
+    productRows.append(card)
   }
 }
 
 saveProducts.addEventListener('click', async () => {
-  productsError.textContent = ''
-  const items = Array.from(productRows.querySelectorAll('tr')).map((row) => ({
-    itemId: row.dataset.itemId,
-    enabled: (row.querySelector('[data-role="enabled"]') as HTMLInputElement).checked,
-    seconds: Number((row.querySelector('[data-role="seconds"]') as HTMLInputElement).value),
+  const items = Array.from(productRows.querySelectorAll<HTMLElement>('.product-card')).map((card) => ({
+    itemId: card.dataset.itemId,
+    enabled: (card.querySelector('[data-role="enabled"]') as HTMLInputElement).checked,
+    seconds: Number((card.querySelector('[data-role="seconds"]') as HTMLInputElement).value),
   }))
   try {
     await client().saveProducts({ items })
     showNote('弹幕已保存')
     await loadProducts()
   } catch (reason) {
-    productsError.textContent = reason instanceof Error ? reason.message : '弹幕暂时无法加载'
+    showError(reason instanceof Error ? reason : new Error('弹幕暂时无法加载'))
   }
 })
 const secretMask = document.querySelector<HTMLElement>('#secret-mask')!
-const keyMask = document.querySelector<HTMLElement>('#key-mask')!
+const officialKeyMask = document.querySelector<HTMLElement>('#official-key-mask')!
+const testKeyMask = document.querySelector<HTMLElement>('#test-key-mask')!
 const rtmpUrl = document.querySelector<HTMLElement>('#rtmp-url')!
 const liveStatus = document.querySelector<HTMLElement>('#live-status')!
 const start = document.querySelector<HTMLButtonElement>('#start')!
@@ -245,26 +332,8 @@ let stopPreview: (() => void) | null = null
 const voicePreset = guhwooForm.voicePreset as HTMLSelectElement
 const voiceInput = guhwooForm.voice as HTMLInputElement
 
-tokenInput.value = localStorage.getItem('live.adminToken') || ''
-
-async function applyAdminToken() {
-  tokenInput.value = tokenInput.value.trim()
-  localStorage.setItem('live.adminToken', tokenInput.value)
-  await load()
-  if (!error.textContent) showNote('配置已载入')
-}
-
-applyToken.addEventListener('click', () => {
-  applyAdminToken().catch(showError)
-})
-tokenInput.addEventListener('keydown', (event) => {
-  if (event.key !== 'Enter') return
-  event.preventDefault()
-  applyAdminToken().catch(showError)
-})
-
 function client() {
-  return api('', () => tokenInput.value)
+  return api('', () => '')
 }
 
 function sceneLines(value: string) {
@@ -274,14 +343,24 @@ function sceneLines(value: string) {
   })
 }
 
+function showToast(message: string, ok = false) {
+  toast.hidden = !message
+  toast.classList.toggle('ok', ok)
+  toast.textContent = message
+  window.clearTimeout(toastTimer)
+  if (!message) return
+  toastTimer = window.setTimeout(() => {
+    toast.hidden = true
+    toast.textContent = ''
+  }, 3200)
+}
+
 function showError(reason: unknown) {
-  error.classList.remove('ok')
-  error.textContent = reason instanceof Error ? reason.message : '保存失败'
+  showToast(reason instanceof Error ? reason.message : '保存失败')
 }
 
 function showNote(message: string) {
-  error.classList.add('ok')
-  error.textContent = message
+  showToast(message, true)
 }
 
 function showSchedule(schedule: { enabled?: boolean, active?: boolean, lastError?: string | null }) {
@@ -300,41 +379,48 @@ function fill(form: HTMLFormElement, values: Record<string, string>) {
   }
 }
 
-async function loadVoices() {
-  voicePreset.innerHTML = '<option value="">手写声音</option>'
-  try {
-    const body = await client().voices()
-    for (const voice of body.voices || []) {
-      const option = document.createElement('option')
-      option.value = voice.id
-      option.textContent = voice.name
-      voicePreset.append(option)
-    }
-  } catch {
-    voicePreset.innerHTML = '<option value="">手写声音</option>'
+function fillVoicePresets(select: HTMLSelectElement, voices: { id: string, name: string }[]) {
+  select.innerHTML = '<option value="">手写声音</option>'
+  for (const voice of voices) {
+    const option = document.createElement('option')
+    option.value = voice.id
+    option.textContent = voice.name
+    select.append(option)
   }
 }
 
-async function load() {
-  error.classList.remove('ok')
-  error.textContent = ''
-  if (!tokenInput.value) {
-    error.textContent = '请先填写管理口令，再点确定'
-    return
+async function loadVoices() {
+  fillVoicePresets(voicePreset, [])
+  fillVoicePresets(roleVoicePresetInput(), [])
+  try {
+    const body = await client().voices()
+    const voices = body.voices || []
+    fillVoicePresets(voicePreset, voices)
+    fillVoicePresets(roleVoicePresetInput(), voices)
+  } catch {
+    fillVoicePresets(voicePreset, [])
+    fillVoicePresets(roleVoicePresetInput(), [])
   }
-  const [funloom, guhwoo, schedule, videos, roles] = await Promise.all([
+  if (!editingRoleId) return
+  const current = roleVoiceInput().value
+  roleVoicePresetInput().value = [...roleVoicePresetInput().options].some((option) => option.value && option.value === current) ? current : ''
+}
+
+async function load() {
+  showToast('')
+  const [funloom, guhwoo, schedule, videos, roles, keys, tms] = await Promise.all([
     client().getFunloom(),
     client().getGuhwoo(),
     client().getSchedule(),
     client().recordings(),
     client().getRoles(),
+    client().accountKeys(),
+    client().getTms(),
   ])
   renderRoles(roles.roles || [])
-  const activeRole = (roles.roles || []).find((role: { active?: boolean }) => role.active)
-  editingRoleId = activeRole?.id || ''
-  ;(guhwooForm.elements.namedItem('published') as HTMLInputElement).checked = Boolean(activeRole?.published)
-  ;(guhwooForm.elements.namedItem('active') as HTMLInputElement).checked = Boolean(activeRole?.active)
-  renderSavedVideos(videos.recordings || [])
+  roomRoles = roles.roles || []
+  roomSchedule = schedule
+  renderLibrary(videos.groups || [])
   fill(basicForm, {
     startTime: schedule.startTime || '09:00',
     endTime: schedule.endTime || '22:00',
@@ -343,6 +429,10 @@ async function load() {
   })
   ;(basicForm.elements.namedItem('enabled') as HTMLInputElement).checked = Boolean(schedule.enabled)
   ;(basicForm.elements.namedItem('saveVideo') as HTMLInputElement).checked = Boolean(schedule.saveVideo)
+  ;(basicForm.elements.namedItem('officialApiKey') as HTMLInputElement).value = ''
+  ;(basicForm.elements.namedItem('testApiKey') as HTMLInputElement).value = ''
+  showAccountKeys(keys)
+  showTms(tms)
   renderScheduleRows(schedule.slots || [])
   showSchedule(schedule)
   fill(funloomForm, {
@@ -361,9 +451,9 @@ async function load() {
     voiceSource: guhwoo.voiceSource || 'platform',
     persona: guhwoo.persona || '',
     brain: guhwoo.brain || 'hosted',
-    language: guhwoo.language || 'zh',
     aspectRatio: guhwoo.aspectRatio || 'auto',
     ingestHost: guhwoo.ingestHost || '',
+    ingestPort: guhwoo.ingestPort ? String(guhwoo.ingestPort) : '1935',
     maxDurationSeconds: guhwoo.maxDurationSeconds ? String(guhwoo.maxDurationSeconds) : '',
     idleTimeoutSeconds: guhwoo.idleTimeoutSeconds ? String(guhwoo.idleTimeoutSeconds) : '',
     idlePrompt: idleField(guhwoo),
@@ -371,14 +461,15 @@ async function load() {
     scenes: (guhwoo.scenes || []).map((scene: { id: string, image: string, description: string }) => `${scene.id} ${scene.image} ${scene.description}`).join('\n'),
     extraRtmpUrls: (guhwoo.extraRtmpUrls || []).join('\n'),
   })
-  ;(guhwooForm.apiKey as HTMLInputElement).value = ''
-  keyMask.textContent = guhwoo.apiKeyMask ? `已保存密钥 ${guhwoo.apiKeyMask}` : '尚未保存密钥'
   rtmpUrl.textContent = guhwoo.rtmpUrl ? `Guhwoo 推流地址 ${guhwoo.rtmpUrl}` : '保存后生成推流地址。主机必须是公网地址，Guhwoo 不会推到本机回环地址。'
   await loadVoices()
 }
 
 voicePreset.addEventListener('change', () => {
   if (voicePreset.value) voiceInput.value = voicePreset.value
+})
+roleVoicePresetInput().addEventListener('change', () => {
+  if (roleVoicePresetInput().value) roleVoiceInput().value = roleVoicePresetInput().value
 })
 
 const scheduleRows = document.querySelector<HTMLTableSectionElement>('#schedule-rows')!
@@ -433,9 +524,24 @@ function collectSlots() {
 
 document.querySelector<HTMLButtonElement>('#add-slot')!.addEventListener('click', () => addSlotRow())
 
+document.querySelector<HTMLButtonElement>('#unlock-lives')!.addEventListener('click', async () => {
+  try {
+    const result = await client().unlockLives()
+    if (result.schedule) {
+      roomSchedule = result.schedule
+      showSchedule(result.schedule)
+    }
+    const leftover = [...(result.remaining?.official || []), ...(result.remaining?.roleTest || [])]
+    if (leftover.length) showError(new Error('还有会话没有关掉，请稍后再试'))
+    else showNote('已解锁所有直播')
+    paintRoomLive()
+  } catch (reason) {
+    showError(reason)
+  }
+})
+
 basicForm.addEventListener('submit', async (event) => {
   event.preventDefault()
-  localStorage.setItem('live.adminToken', tokenInput.value)
   const data = new FormData(basicForm)
   try {
     const saved = await client().saveSchedule({
@@ -447,8 +553,17 @@ basicForm.addEventListener('submit', async (event) => {
       slots: collectSlots(),
       virtualOnline: Number(data.get('virtualOnline') || 0),
     })
+    roomSchedule = saved
     renderScheduleRows(saved.slots || [])
     showSchedule(saved)
+    paintRoomLive()
+    const keys = await client().saveAccountKeys({
+      apiKey: String(data.get('officialApiKey') || ''),
+      testApiKey: String(data.get('testApiKey') || ''),
+    })
+    ;(basicForm.elements.namedItem('officialApiKey') as HTMLInputElement).value = ''
+    ;(basicForm.elements.namedItem('testApiKey') as HTMLInputElement).value = ''
+    showAccountKeys(keys)
     showNote('基础设置已保存')
   } catch (reason) {
     showError(reason)
@@ -457,7 +572,6 @@ basicForm.addEventListener('submit', async (event) => {
 
 funloomForm.addEventListener('submit', async (event) => {
   event.preventDefault()
-  localStorage.setItem('live.adminToken', tokenInput.value)
   const data = new FormData(funloomForm)
   try {
     const saved = await client().saveFunloom({
@@ -469,7 +583,7 @@ funloomForm.addEventListener('submit', async (event) => {
     })
     ;(funloomForm.appSecret as HTMLInputElement).value = ''
     secretMask.textContent = saved.appSecretMask ? `已保存应用密钥 ${saved.appSecretMask}` : '尚未保存应用密钥'
-    error.textContent = '登录参数已保存'
+    showNote('登录参数已保存')
   } catch (reason) {
     showError(reason)
   }
@@ -477,7 +591,6 @@ funloomForm.addEventListener('submit', async (event) => {
 
 function rolePayload(data: FormData) {
   return {
-    apiKey: String(data.get('apiKey') || ''),
     hostName: String(data.get('hostName') || ''),
     image: String(data.get('image') || ''),
     description: String(data.get('description') || ''),
@@ -485,35 +598,65 @@ function rolePayload(data: FormData) {
     voiceSource: String(data.get('voiceSource') || 'platform'),
     persona: String(data.get('persona') || ''),
     brain: String(data.get('brain') || 'hosted'),
-    language: String(data.get('language') || 'zh'),
     aspectRatio: String(data.get('aspectRatio') || 'auto'),
     ingestHost: String(data.get('ingestHost') || ''),
+    ingestPort: String(data.get('ingestPort') || ''),
     maxDurationSeconds: String(data.get('maxDurationSeconds') || ''),
     idleTimeoutSeconds: String(data.get('idleTimeoutSeconds') || ''),
     idlePrompt: String(data.get('idlePrompt') || ''),
     startImage: String(data.get('startImage') || ''),
     scenes: sceneLines(String(data.get('scenes') || '')),
     extraRtmpUrls: String(data.get('extraRtmpUrls') || '').split(/\n/).map((line) => line.trim()).filter(Boolean),
-    published: (guhwooForm.elements.namedItem('published') as HTMLInputElement).checked,
-    active: (guhwooForm.elements.namedItem('active') as HTMLInputElement).checked,
   }
 }
 
-function showRoleAccount(saved: { apiKeyMask?: string | null, rtmpUrl?: string | null }) {
-  ;(guhwooForm.apiKey as HTMLInputElement).value = ''
-  keyMask.textContent = saved.apiKeyMask ? `已保存密钥 ${saved.apiKeyMask}` : '尚未保存密钥'
+function showAccountKeys(keys: { apiKeyMask?: string | null, testApiKeyMask?: string | null }) {
+  officialKeyMask.textContent = keys.apiKeyMask ? `已保存正式 key ${keys.apiKeyMask}` : '尚未保存正式 key'
+  testKeyMask.textContent = keys.testApiKeyMask ? `已保存测试 key ${keys.testApiKeyMask}` : '尚未保存测试 key'
+}
+
+function showTms(saved: { enabled?: boolean, secretId?: string, secretKeyMask?: string | null, bizType?: string, region?: string }) {
+  ;(tmsForm.elements.namedItem('tmsEnabled') as HTMLInputElement).checked = saved.enabled === true
+  ;(tmsForm.elements.namedItem('tmsSecretId') as HTMLInputElement).value = saved.secretId || ''
+  ;(tmsForm.elements.namedItem('tmsSecretKey') as HTMLInputElement).value = ''
+  ;(tmsForm.elements.namedItem('tmsBizType') as HTMLInputElement).value = saved.bizType || ''
+  ;(tmsForm.elements.namedItem('tmsRegion') as HTMLInputElement).value = saved.region || 'ap-guangzhou'
+  tmsSecretMask.textContent = saved.secretKeyMask ? `已保存 SecretKey ${saved.secretKeyMask}` : '尚未保存 SecretKey'
+}
+
+tmsForm.addEventListener('submit', async (event) => {
+  event.preventDefault()
+  const data = new FormData(tmsForm)
+  try {
+    const saved = await client().saveTms({
+      enabled: (tmsForm.elements.namedItem('tmsEnabled') as HTMLInputElement).checked,
+      secretId: String(data.get('tmsSecretId') || ''),
+      secretKey: String(data.get('tmsSecretKey') || ''),
+      bizType: String(data.get('tmsBizType') || ''),
+      region: String(data.get('tmsRegion') || ''),
+    })
+    showTms(saved)
+    showNote('内容安全设置已保存')
+  } catch (reason) {
+    showError(reason)
+  }
+})
+
+function showRoleAccount(saved: { rtmpUrl?: string | null }) {
   rtmpUrl.textContent = saved.rtmpUrl ? `Guhwoo 推流地址 ${saved.rtmpUrl}` : '保存后生成推流地址'
 }
 
 function showRoleOverview() {
   roleOverview.hidden = false
   roleEditor.hidden = true
+  syncRoleTestPresence()
 }
 
 function showRoleEditor() {
   showConfig('roles')
   roleOverview.hidden = true
   roleEditor.hidden = false
+  syncRoleTestPresence()
 }
 
 function clock(seconds: number) {
@@ -522,21 +665,39 @@ function clock(seconds: number) {
 }
 
 function roleNameInput() { return document.querySelector<HTMLInputElement>('#role-name')! }
+function cooldownChoice(value: unknown) {
+  const number = Number(value)
+  return number === 1 || number === 3 || number === 5 ? String(number) : '2'
+}
 function roleGenderInput() { return document.querySelector<HTMLSelectElement>('#role-gender')! }
 function roleTitleInput() { return document.querySelector<HTMLInputElement>('#role-room-title')! }
-function roleImageInput() { return document.querySelector<HTMLInputElement>('#role-image')! }
 function roleLookInput() { return document.querySelector<HTMLTextAreaElement>('#role-look')! }
 function roleOpeningInput() { return document.querySelector<HTMLTextAreaElement>('#role-opening')! }
 function roleBoundaryInput() { return document.querySelector<HTMLTextAreaElement>('#role-boundary')! }
+function roleVoicePresetInput() { return document.querySelector<HTMLSelectElement>('#role-voice-preset')! }
+function roleVoiceInput() { return document.querySelector<HTMLInputElement>('#role-voice')! }
+function roleVoiceSourceInput() { return document.querySelector<HTMLSelectElement>('#role-voice-source')! }
+function roleBrainInput() { return document.querySelector<HTMLSelectElement>('#role-brain')! }
+function roleAspectInput() { return document.querySelector<HTMLSelectElement>('#role-aspect')! }
+function roleDurationInput() { return document.querySelector<HTMLInputElement>('#role-duration')! }
+function roleIdleTimeoutInput() { return document.querySelector<HTMLInputElement>('#role-idle-timeout')! }
+function roleIdlePromptInput() { return document.querySelector<HTMLTextAreaElement>('#role-idle-prompt')! }
+
+function openingEditorFace() {
+  return editorFaces.find((face) => face.opening) || editorFaces[0]
+}
 
 function paintPhone() {
   const title = roleTitleInput().value.trim() || roleNameInput().value.trim() || '直播间'
   document.querySelector<HTMLElement>('#role-phone-title')!.textContent = title
   const stage = document.querySelector<HTMLElement>('#role-phone-stage')!
-  const image = roleImageInput().value.trim()
+  const cover = document.querySelector<HTMLElement>('#role-phone-cover')!
+  const image = openingEditorFace()?.image || ''
   stage.classList.toggle('has-image', Boolean(image))
   stage.style.backgroundImage = image ? `url("${image.replace(/"/g, '')}")` : ''
-  stage.textContent = image ? '' : '待上传封面'
+  cover.textContent = image ? '' : '待上传封面'
+  cover.hidden = roleTestRunning
+  fitRolePhone()
 }
 
 function renderReplays() {
@@ -544,24 +705,27 @@ function renderReplays() {
   const empty = document.querySelector<HTMLElement>('#role-replay-empty')!
   list.replaceChildren()
   empty.hidden = editorReplays.length > 0
-  editorReplays.forEach((replay, index) => {
+  editorReplays.forEach((replay) => {
     const card = document.createElement('article')
     card.className = 'replay-card'
-    const thumb = document.createElement('div')
-    thumb.className = 'replay-thumb'
-    thumb.textContent = '▶'
-    const title = document.createElement('strong')
-    title.textContent = replay.title
+    const thumb = replayPreview(replay.id, 'replay-thumb')
+    const title = document.createElement('input')
+    title.type = 'text'
+    title.maxLength = 32
+    title.placeholder = '回放标题'
+    title.value = replay.title || ''
+    title.setAttribute('aria-label', '回放标题')
     const time = document.createElement('span')
-    time.textContent = clock(replay.seconds)
+    time.textContent = `${clock(replay.seconds)} · ${replay.source === 'upload' ? '上传' : '录制'}`
     const actions = document.createElement('div')
     actions.className = 'role-mini'
-    for (const [action, label] of [['replace-replay', '替换'], ['delete-replay', '删除']] as const) {
+    for (const [action, label] of [['title-replay', '保存标题'], ['show-replay', replay.shown ? '取消显示' : '显示'], ['delete-replay', '删除']] as const) {
       const button = document.createElement('button')
       button.type = 'button'
       button.textContent = label
       button.dataset.action = action
-      button.dataset.index = String(index)
+      button.dataset.id = replay.id
+      button.dataset.shown = String(replay.shown === true)
       actions.append(button)
     }
     card.append(thumb, title, time, actions)
@@ -569,33 +733,61 @@ function renderReplays() {
   })
 }
 
+async function loadRoleReplays() {
+  if (!editingRoleId) {
+    editorReplays = []
+    renderReplays()
+    return
+  }
+  const body = await client().roleRecordings(editingRoleId)
+  editorReplays = body.recordings || []
+  renderReplays()
+}
+
 function renderFaces() {
   const list = document.querySelector<HTMLElement>('#role-faces')!
   list.replaceChildren()
+  if (!editorFaces.some((face) => face.opening) && editorFaces[0]) editorFaces[0].opening = true
   editorFaces.forEach((face, index) => {
     const card = document.createElement('article')
-    card.className = 'face-card'
+    card.className = face.opening ? 'face-card is-opening' : 'face-card'
     const thumb = document.createElement('div')
     thumb.className = 'face-thumb'
-    thumb.textContent = `第${['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'][index] || index + 1}张`
+    thumb.textContent = face.image ? '换一张' : `第${['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'][index] || index + 1}张`
     if (face.image) {
+      thumb.classList.add('has-image')
       thumb.style.backgroundImage = `url("${face.image.replace(/"/g, '')}")`
-      thumb.textContent = ''
     }
+    thumb.setAttribute('role', 'button')
+    thumb.tabIndex = 0
+    thumb.title = face.image ? '更换图片' : '上传图片'
+    const pickFaceImage = () => {
+      faceFileIndex = index
+      document.querySelector<HTMLInputElement>('#role-face-file')!.click()
+    }
+    thumb.addEventListener('click', pickFaceImage)
+    thumb.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault()
+        pickFaceImage()
+      }
+    })
     const body = document.createElement('div')
     const top = document.createElement('div')
     top.className = 'face-top'
-    const opening = document.createElement('label')
-    const radio = document.createElement('input')
-    radio.type = 'radio'
-    radio.name = 'role-opening-face'
-    radio.checked = face.opening
-    radio.addEventListener('change', () => {
-      editorFaces = editorFaces.map((item, itemIndex) => ({ ...item, opening: itemIndex === index }))
+    const openingLabel = document.createElement('label')
+    const opening = document.createElement('input')
+    opening.type = 'radio'
+    opening.name = 'role-face-opening'
+    opening.checked = face.opening
+    opening.disabled = !face.image && !face.opening
+    opening.addEventListener('change', () => {
+      if (!face.image) return
+      editorFaces.forEach((item, itemIndex) => { item.opening = itemIndex === index })
       renderFaces()
       paintPhone()
     })
-    opening.append(radio, document.createTextNode(' 开场'))
+    openingLabel.append(opening, document.createTextNode('开场'))
     const name = document.createElement('input')
     name.className = 'face-name'
     name.maxLength = 16
@@ -603,60 +795,61 @@ function renderFaces() {
     name.placeholder = '差分名称'
     name.addEventListener('input', () => { editorFaces[index].name = name.value })
     name.addEventListener('blur', () => renderFaces())
-    const remove = document.createElement('button')
-    remove.type = 'button'
-    remove.className = 'linkish'
-    remove.textContent = '删除'
-    remove.addEventListener('click', () => {
-      editorFaces.splice(index, 1)
-      renderFaces()
-      paintPhone()
-    })
-    top.append(opening, name, remove)
-    const jump = document.createElement('p')
-    jump.className = 'role-help'
-    jump.textContent = '从这张脸直接播到'
-    const chips = document.createElement('div')
-    chips.className = 'face-chips'
-    editorFaces.forEach((other, otherIndex) => {
-      if (otherIndex === index || !other.name.trim()) return
-      const chip = document.createElement('button')
-      chip.type = 'button'
-      chip.textContent = other.name.trim()
-      chip.setAttribute('aria-pressed', String(face.targets.includes(other.name.trim())))
-      chip.addEventListener('click', () => {
-        const target = other.name.trim()
-        const has = editorFaces[index].targets.includes(target)
-        editorFaces[index].targets = has ? editorFaces[index].targets.filter((item) => item !== target) : [...editorFaces[index].targets, target]
+    top.append(openingLabel, name)
+    if (editorFaces.length > 1) {
+      const remove = document.createElement('button')
+      remove.type = 'button'
+      remove.className = 'linkish'
+      remove.textContent = '删除'
+      remove.addEventListener('click', () => {
+        const wasOpening = editorFaces[index].opening
+        editorFaces.splice(index, 1)
+        if (wasOpening && editorFaces[0]) {
+          editorFaces.forEach((item, itemIndex) => { item.opening = itemIndex === 0 })
+        }
         renderFaces()
+        paintPhone()
       })
-      chips.append(chip)
-    })
-    const condition = document.createElement('input')
-    condition.value = face.condition
-    condition.placeholder = '留空时仅手动切换'
-    condition.addEventListener('input', () => { editorFaces[index].condition = condition.value })
-    const roundsLabel = document.createElement('label')
-    roundsLabel.textContent = '自动切换后最多停留几轮'
-    const rounds = document.createElement('select')
-    for (const option of ['不限', '1', '2', '3']) {
-      const item = document.createElement('option')
-      item.value = option
-      item.textContent = option
-      rounds.append(item)
+      top.append(remove)
     }
-    rounds.value = ['不限', '1', '2', '3'].includes(face.maxRounds) ? face.maxRounds : '不限'
-    rounds.addEventListener('change', () => { editorFaces[index].maxRounds = rounds.value })
-    const changeImage = document.createElement('button')
-    changeImage.type = 'button'
-    changeImage.className = 'linkish'
-    changeImage.textContent = face.image ? '更换图片' : '上传图片'
-    changeImage.addEventListener('click', () => {
-      faceFileIndex = index
-      document.querySelector<HTMLInputElement>('#role-face-file')!.click()
-    })
-    roundsLabel.append(rounds)
-    body.append(top, jump, chips, condition, roundsLabel, changeImage)
+    body.append(top)
+    if (editorFaces.length > 1) {
+      const jump = document.createElement('p')
+      jump.className = 'role-help'
+      jump.textContent = '从这张能直接换到'
+      const chips = document.createElement('div')
+      chips.className = 'face-chips'
+      editorFaces.forEach((other, otherIndex) => {
+        if (otherIndex === index || !other.id) return
+        const chip = document.createElement('button')
+        chip.type = 'button'
+        chip.textContent = other.name.trim() || '差分'
+        chip.setAttribute('aria-pressed', String(face.targets.includes(other.id)))
+        chip.addEventListener('click', () => {
+          const target = other.id!
+          const has = editorFaces[index].targets.includes(target)
+          editorFaces[index].targets = has ? editorFaces[index].targets.filter((item) => item !== target) : [...editorFaces[index].targets, target]
+          renderFaces()
+        })
+        chips.append(chip)
+      })
+      const condition = document.createElement('input')
+      condition.value = face.condition
+      condition.maxLength = 80
+      condition.placeholder = '如：被惹急了、作势要走'
+      condition.addEventListener('input', () => { editorFaces[index].condition = condition.value })
+      const roundsLabel = document.createElement('label')
+      roundsLabel.textContent = '自动切换后最多停留几轮'
+      const rounds = document.createElement('input')
+      rounds.type = 'number'
+      rounds.min = '1'
+      rounds.step = '1'
+      rounds.placeholder = '不限'
+      rounds.value = face.maxRounds && face.maxRounds !== '不限' ? face.maxRounds : ''
+      rounds.addEventListener('input', () => { editorFaces[index].maxRounds = rounds.value.trim() || '不限' })
+      roundsLabel.append(rounds)
+      body.append(jump, chips, condition, roundsLabel)
+    }
     card.append(thumb, body)
     list.append(card)
   })
@@ -694,11 +887,15 @@ function readFaceImage(file: File) {
 }
 
 async function openRole(id: string) {
-  const role = await client().getRole(id)
+  const [role, replayBody] = await Promise.all([
+    client().getRole(id),
+    client().roleRecordings(id),
+  ])
   editingRoleId = role.id
   editorActive = role.active === true
-  editorReplays = (role.replays || []).map((item: RoleReplay) => ({ title: item.title, seconds: item.seconds }))
+  editorReplays = replayBody.recordings || []
   editorFaces = (role.faces || []).map((item: RoleFace) => ({
+    id: item.id || '',
     name: item.name,
     image: item.image || '',
     opening: item.opening === true,
@@ -706,70 +903,258 @@ async function openRole(id: string) {
     condition: item.condition || '',
     maxRounds: item.maxRounds || '不限',
   }))
+  if (editorFaces.length === 0) {
+    editorFaces = [{ id: '', name: '差分1', image: role.image || '', opening: true, targets: [], condition: '', maxRounds: '不限' }]
+  }
+  if (!editorFaces.some((face) => face.opening)) editorFaces[0].opening = true
   roleNameInput().value = role.hostName || ''
   roleGenderInput().value = role.gender === '男' || role.gender === '女' ? role.gender : ''
   roleTitleInput().value = role.roomTitle || ''
-  roleImageInput().value = role.image || ''
   roleLookInput().value = role.personaLook || role.persona || role.description || ''
   roleOpeningInput().value = role.openingVoice || ''
   roleBoundaryInput().value = role.boundary || ''
+  roleVoiceInput().value = role.voice || ''
+  roleVoicePresetInput().value = [...roleVoicePresetInput().options].some((option) => option.value && option.value === role.voice) ? role.voice : ''
+  roleVoiceSourceInput().value = role.voiceSource === 'client' ? 'client' : 'platform'
+  roleBrainInput().value = role.brain === 'none' ? 'none' : 'hosted'
+  roleAspectInput().value = role.aspectRatio === '9:16' || role.aspectRatio === '16:9' ? role.aspectRatio : 'auto'
+  roleDurationInput().value = role.maxDurationSeconds ? String(role.maxDurationSeconds) : ''
+  roleIdleTimeoutInput().value = role.idleTimeoutSeconds ? String(role.idleTimeoutSeconds) : ''
+  roleIdlePromptInput().value = idleField(role)
   ;(document.querySelector<HTMLInputElement>('#role-auto-switch')!).checked = role.autoSwitch !== false
+  document.querySelector<HTMLSelectElement>('#role-auto-cooldown')!.value = cooldownChoice(role.autoSwitchCooldown)
   renderReplays()
   renderFaces()
-  paintPhone()
+  savedSnapshot = roleSnapshot()
   document.querySelector<HTMLButtonElement>('#role-tab-edit')!.setAttribute('aria-selected', 'true')
   document.querySelector<HTMLButtonElement>('#role-tab-test')!.setAttribute('aria-selected', 'false')
   document.querySelector<HTMLElement>('#role-edit-pane')!.hidden = false
   document.querySelector<HTMLElement>('#role-test-pane')!.hidden = true
   showRoleEditor()
+  paintPhone()
+  void restoreRoleTest().catch(showError)
 }
 
-async function saveRoleCard(published: boolean) {
-  if (!editingRoleId) return
-  await client().saveRole(editingRoleId, {
+function roleTestIsThisRole(state: { roleId?: string, hostName?: string } | null) {
+  if (!state) return false
+  if (state.roleId) return state.roleId === editingRoleId
+  return !state.hostName || state.hostName === roleNameInput().value.trim()
+}
+
+function roleTestBusy(state: { status?: string } | null) {
+  return Boolean(state && (state.status === 'live' || state.status === 'starting'))
+}
+
+async function restoreRoleTest() {
+  const state = await client().roleTest().catch(() => null)
+  if (!roleTestBusy(state) || !roleTestIsThisRole(state)) {
+    showRoleTestLive(false)
+    return
+  }
+  const seq = ++roleTestSeq
+  showRoleTestStarting()
+  showRoleTestProgress(state)
+  const live = state.status === 'live' ? state : await waitForRoleTestLive(seq)
+  if (!live || seq !== roleTestSeq) return
+  await startRoleTestRoom({
+    hostName: live.hostName || roleNameInput().value.trim() || '主播',
+    aspectRatio: roleAspectInput().value,
+    playbackUrl: live.playbackUrl || '/media/role-test.flv',
+    stages: live.stages || state.stages || [],
+  })
+  if (seq !== roleTestSeq) return
+  showRoleTestLive(true)
+  syncRoleTestPresence()
+}
+
+function roleSnapshot() {
+  return JSON.stringify({
     hostName: roleNameInput().value.trim() || '新角色',
-    image: roleImageInput().value.trim(),
     gender: roleGenderInput().value,
     roomTitle: roleTitleInput().value.trim(),
     personaLook: roleLookInput().value.trim(),
     openingVoice: roleOpeningInput().value.trim(),
+    voice: roleVoiceInput().value.trim(),
+    voiceSource: roleVoiceSourceInput().value,
+    brain: roleBrainInput().value,
+    aspectRatio: roleAspectInput().value,
+    maxDurationSeconds: roleDurationInput().value,
+    idleTimeoutSeconds: roleIdleTimeoutInput().value,
+    idlePrompt: roleIdlePromptInput().value,
     boundary: roleBoundaryInput().value.trim(),
     autoSwitch: document.querySelector<HTMLInputElement>('#role-auto-switch')!.checked,
-    replays: editorReplays,
-    faces: editorFaces.map((face) => ({ ...face, name: face.name.trim() || '差分' })),
+    autoSwitchCooldown: Number(document.querySelector<HTMLSelectElement>('#role-auto-cooldown')!.value),
+    faces: editorFaces.map((face) => ({ ...face, id: face.id || '', name: face.name.trim() || '差分', opening: face.opening === true })),
+  })
+}
+
+function showRoleTestLive(on: boolean) {
+  roleTestRunning = on
+  document.querySelector<HTMLElement>('#role-phone-rest')!.hidden = on
+  document.querySelector<HTMLElement>('#role-phone-cover')!.hidden = on
+  const button = document.querySelector<HTMLButtonElement>('#role-test-toggle')!
+  button.textContent = on ? '停止测试' : '开始测试'
+  if (!on) {
+    window.clearInterval(roleTestPoll)
+    hideRoleTestProgress()
+    stopRoleTestRoom()
+  }
+  paintPhone()
+}
+
+function showRoleTestStarting() {
+  roleTestRunning = true
+  document.querySelector<HTMLButtonElement>('#role-test-toggle')!.textContent = '停止测试'
+  showRoleTestProgress({ stage: '正在开始测试', stages: [{ text: '正在开始测试' }] })
+  paintPhone()
+  syncRoleTestPresence()
+}
+
+async function pollRoleTestStages(seq: number) {
+  window.clearInterval(roleTestPoll)
+  const tick = async () => {
+    if (seq !== roleTestSeq) return
+    const state = await client().roleTest().catch(() => null)
+    if (!state || seq !== roleTestSeq) return
+    if (state.status === 'starting' || state.status === 'live') showRoleTestProgress(state)
+  }
+  await tick()
+  roleTestPoll = window.setInterval(() => { tick().catch(() => {}) }, 400)
+}
+
+async function waitForRoleTestLive(seq: number) {
+  for (let i = 0; i < 150; i += 1) {
+    if (seq !== roleTestSeq) return null
+    const state = await client().roleTest().catch(() => null)
+    if (state?.status === 'live') return state
+    if (state && state.status !== 'starting') return null
+    await new Promise((resolve) => window.setTimeout(resolve, 400))
+  }
+  throw new Error('等待开播超时')
+}
+
+async function startRoleTest(button: HTMLButtonElement) {
+  const seq = ++roleTestSeq
+  showRoleTestStarting()
+  try {
+    const current = await client().roleTest().catch(() => null)
+    if (roleTestBusy(current) && !roleTestIsThisRole(current)) {
+      showRoleTestProgress({ stage: '正在结束其他测试', stages: [{ text: '正在结束其他测试' }] })
+    }
+    const pending = client().startRoleTest(editingRoleId)
+    await pollRoleTestStages(seq)
+    const started = await pending
+    if (seq !== roleTestSeq) return
+    window.clearInterval(roleTestPoll)
+    const stages = [...(started.stages || []), { text: '正在加载画面' }]
+    showRoleTestProgress({ stage: '正在加载画面', stages })
+    await startRoleTestRoom({
+      hostName: started.hostName || roleNameInput().value.trim() || '主播',
+      aspectRatio: roleAspectInput().value,
+      playbackUrl: started.playbackUrl,
+      stages: started.stages || [],
+    })
+    if (seq !== roleTestSeq) return
+    showRoleTestLive(true)
+    syncRoleTestPresence()
+    showNote('测试已开始，画面只在左侧')
+  } catch (reason) {
+    if (seq !== roleTestSeq) return
+    window.clearInterval(roleTestPoll)
+    showRoleTestLive(false)
+    throw reason
+  } finally {
+    button.disabled = false
+  }
+}
+
+async function stopRoleTest() {
+  roleTestSeq += 1
+  window.clearInterval(roleTestPoll)
+  window.clearTimeout(roleTestLeaveTimer)
+  await client().stopRoleTest().catch((reason: { status?: number }) => {
+    if (reason?.status !== 409) throw reason
+  })
+  showRoleTestLive(false)
+  showNote('测试已停止')
+}
+
+function roleTestPageActive() {
+  return document.visibilityState === 'visible' && !roleEditor.hidden && !panelRoles.hidden
+}
+
+function syncRoleTestPresence() {
+  if (!roleTestRunning) {
+    window.clearTimeout(roleTestLeaveTimer)
+    roleTestLeaveTimer = 0
+    return
+  }
+  if (roleTestPageActive()) {
+    window.clearTimeout(roleTestLeaveTimer)
+    roleTestLeaveTimer = 0
+    resumeRoleTestRoom()
+    client().roleTest().then((state) => {
+      if (!roleTestRunning) return
+      if (state.status !== 'live' && state.status !== 'starting') {
+        showRoleTestLive(false)
+        showNote('测试已停止')
+      }
+    }).catch(() => {})
+    return
+  }
+  pauseRoleTestRoom()
+  window.clearInterval(roleTestPoll)
+  if (roleTestLeaveTimer) return
+  roleTestLeaveTimer = window.setTimeout(() => {
+    roleTestLeaveTimer = 0
+    if (!roleTestRunning || roleTestPageActive()) return
+    stopRoleTest().catch(showError)
+  }, 5000)
+}
+
+async function saveRoleCard(published: boolean) {
+  if (!editingRoleId) return
+  if (published && roleGenderInput().value !== '男' && roleGenderInput().value !== '女') throw new Error('请选择性别')
+  await client().saveRole(editingRoleId, {
+    hostName: roleNameInput().value.trim() || '新角色',
+    gender: roleGenderInput().value,
+    roomTitle: roleTitleInput().value.trim(),
+    personaLook: roleLookInput().value.trim(),
+    openingVoice: roleOpeningInput().value.trim(),
+    voice: roleVoiceInput().value.trim(),
+    voiceSource: roleVoiceSourceInput().value,
+    brain: roleBrainInput().value,
+    aspectRatio: roleAspectInput().value,
+    maxDurationSeconds: roleDurationInput().value,
+    idleTimeoutSeconds: roleIdleTimeoutInput().value,
+    idlePrompt: roleIdlePromptInput().value,
+    boundary: roleBoundaryInput().value.trim(),
+    autoSwitch: document.querySelector<HTMLInputElement>('#role-auto-switch')!.checked,
+    autoSwitchCooldown: Number(document.querySelector<HTMLSelectElement>('#role-auto-cooldown')!.value),
+    faces: editorFaces.map((face) => ({ ...face, id: face.id || '', name: face.name.trim() || '差分', opening: face.opening === true })),
     published,
     active: published && editorActive,
   })
   editorActive = published && editorActive
+  await openRole(editingRoleId)
   showNote(published ? '角色卡已发布' : '草稿已保存')
-  paintPhone()
 }
 
 guhwooForm.addEventListener('submit', async (event) => {
   event.preventDefault()
-  localStorage.setItem('live.adminToken', tokenInput.value)
   const data = new FormData(guhwooForm)
   try {
     const payload = rolePayload(data)
-    if (editingRoleId) {
-      await client().saveRole(editingRoleId, payload)
-      showRoleAccount(await client().getRole(editingRoleId))
-    } else {
-      showRoleAccount(await client().saveGuhwoo(payload))
-    }
-    const roles = await loadRoles()
-    if (!editingRoleId) {
-      const activeRole = roles.find((role: { id: string, active: boolean }) => role.active)
-      editingRoleId = activeRole?.id || ''
-    }
-    error.textContent = '角色已保存'
+    showRoleAccount(await client().saveGuhwoo(payload))
+    await loadRoles()
+    showNote('测试配置已保存')
   } catch (reason) {
     showError(reason)
   }
 })
 
-for (const id of ['role-name', 'role-room-title', 'role-image']) {
-  document.querySelector(id.startsWith('role') ? `#${id}` : id)?.addEventListener('input', paintPhone)
+for (const id of ['role-name', 'role-room-title']) {
+  document.querySelector(`#${id}`)?.addEventListener('input', paintPhone)
 }
 document.querySelector('#role-tab-edit')!.addEventListener('click', () => {
   document.querySelector('#role-tab-edit')!.setAttribute('aria-selected', 'true')
@@ -786,45 +1171,54 @@ document.querySelector('#role-tab-test')!.addEventListener('click', () => {
 document.querySelector('#role-test-toggle')!.addEventListener('click', (event) => {
   const button = event.currentTarget as HTMLButtonElement
   const running = button.textContent === '停止测试'
-  button.textContent = running ? '开始测试' : '停止测试'
-  showNote(running ? '测试已停止' : '测试画面在左侧预览')
-})
-document.querySelector('#role-add-replay')!.addEventListener('click', () => {
-  faceFileIndex = -1
-  const input = document.querySelector<HTMLInputElement>('#role-replay-file')!
-  input.value = ''
-  input.click()
-})
-document.querySelector('#role-replays')!.addEventListener('click', (event) => {
-  const button = (event.target as HTMLElement).closest('button')
-  if (!button?.dataset.action) return
-  const index = Number(button.dataset.index)
-  if (button.dataset.action === 'delete-replay') {
-    editorReplays.splice(index, 1)
-    renderReplays()
+  if (running) {
+    stopRoleTest().catch(showError)
     return
   }
-  faceFileIndex = index
+  if (!editingRoleId || roleSnapshot() !== savedSnapshot) {
+    showError(new Error('请先保存角色'))
+    return
+  }
+  startRoleTest(button).catch(showError)
+})
+document.querySelector('#role-add-replay')!.addEventListener('click', () => {
   const input = document.querySelector<HTMLInputElement>('#role-replay-file')!
   input.value = ''
   input.click()
+})
+document.querySelector('#role-replays')!.addEventListener('click', async (event) => {
+  const button = (event.target as HTMLElement).closest('button')
+  if (!button?.dataset.action || !button.dataset.id) return
+  try {
+    if (button.dataset.action === 'delete-replay') {
+      if (!window.confirm('删除这个录像？')) return
+      await client().deleteRecording(button.dataset.id)
+    } else if (button.dataset.action === 'title-replay') {
+      const titleInput = button.closest('article')?.querySelector('input')
+      await client().setRecordingTitle(button.dataset.id, titleInput?.value || '')
+    } else if (button.dataset.action === 'show-replay') {
+      await client().showRecording(button.dataset.id, button.dataset.shown !== 'true')
+    }
+    await loadRoleReplays()
+    showNote(button.dataset.action === 'delete-replay' ? '录像已删除' : '回放设置已保存')
+  } catch (reason) {
+    showError(reason)
+  }
 })
 document.querySelector('#role-replay-file')!.addEventListener('change', async (event) => {
   const file = (event.target as HTMLInputElement).files?.[0]
-  if (!file) return
+  if (!file || !editingRoleId) return
   try {
-    const seconds = await readVideoSeconds(file)
-    const title = file.name.replace(/\.[^.]+$/, '').slice(0, 32) || '回放'
-    if (faceFileIndex >= 0) editorReplays[faceFileIndex] = { title, seconds }
-    else editorReplays.push({ title, seconds })
-    faceFileIndex = -1
-    renderReplays()
+    await client().uploadRoleRecording(editingRoleId, file)
+    await loadRoleReplays()
+    showNote('视频已上传，显示后观众才能看到')
   } catch (reason) {
     showError(reason)
   }
 })
 document.querySelector('#role-add-face')!.addEventListener('click', () => {
-  editorFaces.push({ name: `差分${editorFaces.length + 1}`, image: '', opening: editorFaces.length === 0, targets: [], condition: '', maxRounds: '不限' })
+  const ids = editorFaces.map((face) => face.id).filter((id): id is string => Boolean(id))
+  editorFaces.push({ id: '', name: `差分${editorFaces.length + 1}`, image: '', opening: false, targets: ids, condition: '', maxRounds: '不限' })
   renderFaces()
   paintPhone()
 })
@@ -833,6 +1227,9 @@ document.querySelector('#role-face-file')!.addEventListener('change', async (eve
   if (!file || faceFileIndex < 0) return
   try {
     editorFaces[faceFileIndex].image = await readFaceImage(file)
+    if (!editorFaces.some((face) => face.opening && face.image)) {
+      editorFaces.forEach((face, index) => { face.opening = index === faceFileIndex })
+    }
     renderFaces()
     paintPhone()
   } catch (reason) {
@@ -892,12 +1289,23 @@ function idleField(guhwoo: { idlePrompt?: string, idleActions?: { prompt: string
 }
 
 async function refreshLive() {
-  const state = tokenInput.value
-    ? await client().liveAdmin().catch(() => fetch('/api/live').then((response) => response.json()))
-    : await fetch('/api/live').then((response) => response.json())
+  const state = await client().liveAdmin().catch(() => fetch('/api/live').then((response) => response.json()))
+  const publicLive = await fetch('/api/live').then((response) => response.json()).catch(() => ({}))
+  liveHostName = publicLive.hostName || ''
   const labels: Record<string, string> = { idle: '未开播', starting: '正在开播', live: '直播中', closing: '正在结束' }
+  roomLiveStatus = state.status || 'idle'
+  roomLiveSource = state.source === 'tools' ? 'tools' : 'role'
+  roomLiveStages = Array.isArray(state.stages) ? state.stages : (Array.isArray(publicLive.stages) ? publicLive.stages : [])
+  roomLiveStage = state.stage || publicLive.stage || roomLiveStages.at(-1)?.text || ''
+  roomSchedule = await client().getSchedule().catch(() => roomSchedule)
+  paintRoomLive()
+  if (roomLiveStatus === 'starting' && roomLiveSource !== 'tools') {
+    if (!roomStagePoll) pollRoomLiveStages().catch(() => {})
+  } else if (roomActionPending !== 'start') {
+    stopRoomLiveStagePoll()
+  }
   liveStatus.textContent = labels[state.status] || state.status
-  start.disabled = state.status !== 'idle'
+  start.disabled = state.status === 'starting' || state.status === 'closing'
   stop.disabled = state.status === 'idle'
   controlFields.disabled = state.status !== 'live'
   const lines = []
@@ -924,7 +1332,7 @@ async function refreshLive() {
     preview.muted = true
     delete preview.dataset.url
   }
-  await refreshSavedVideos().catch(() => {})
+  await refreshLibrary().catch(() => {})
 }
 
 previewUnmute.addEventListener('click', () => {
@@ -934,33 +1342,30 @@ previewUnmute.addEventListener('click', () => {
 })
 
 start.addEventListener('click', async () => {
-  localStorage.setItem('live.adminToken', tokenInput.value)
   try {
-    await client().startLive()
-    error.textContent = ''
-    await refreshLive()
+    if (!roomSchedule) roomSchedule = await client().getSchedule()
+    openConfigureDialog('tools', '')
+    showToast('')
   } catch (reason) {
     showError(reason)
   }
 })
 
 stop.addEventListener('click', async () => {
-  localStorage.setItem('live.adminToken', tokenInput.value)
   try {
     await client().stopLive()
-    error.textContent = ''
+    showToast('')
     await refreshLive()
-    window.setTimeout(() => { refreshSavedVideos().catch(() => {}) }, 1500)
+    window.setTimeout(() => { refreshLibrary().catch(() => {}) }, 1500)
   } catch (reason) {
     showError(reason)
   }
 })
 
 async function sendControl(value: Record<string, unknown>) {
-  localStorage.setItem('live.adminToken', tokenInput.value)
   try {
     await client().controlLive(value)
-    error.textContent = '临场操作已发送'
+    showNote('临场操作已发送')
   } catch (reason) {
     showError(reason)
   }
@@ -972,7 +1377,7 @@ controls.addEventListener('submit', async (event) => {
   const seconds = String(data.get('seconds') || '').trim()
   const file = (controls.elements.namedItem('audioFile') as HTMLInputElement).files?.[0]
   if (file && file.size > 1_000_000) {
-    error.textContent = '音频过大'
+    showError(new Error('音频过大'))
     return
   }
   const audioData = file ? await new Promise<string>((resolve, reject) => {
@@ -1019,5 +1424,734 @@ document.querySelector<HTMLButtonElement>('#typing')!.addEventListener('click', 
   sendControl({ type: 'typing' })
 })
 
+document.addEventListener('visibilitychange', () => syncRoleTestPresence())
+window.addEventListener('pagehide', () => syncRoleTestPresence())
+showConfig('roles')
 load().then(refreshLive).catch(showError)
+
+type RoomRole = { id: string, name: string, published: boolean, active: boolean }
+type RoomPlan = { id: string, kind: 'once' | 'weekly', roleId: string, date: string, weekdays: number[], startTime: string, endTime: string, endsNextDay: boolean, enabled: boolean, recordReplay: boolean }
+type RoomSchedule = {
+  enabled?: boolean
+  startTime?: string
+  endTime?: string
+  replayUrl?: string
+  saveVideo?: boolean
+  slots?: { date: string, startTime: string, endTime: string }[]
+  virtualOnline?: number
+  timezone?: string
+  plans?: RoomPlan[]
+  pausedUntil?: string | null
+  currentPlan?: RoomPlan | null
+  nextStart?: string | null
+  tempLive?: { source?: string, roleId?: string, startAt?: string, endAt?: string, stopped?: boolean } | null
+}
+const roomZones = [
+  { id: 'Asia/Shanghai', city: '上海' },
+  { id: 'Asia/Hong_Kong', city: '香港' },
+  { id: 'Asia/Singapore', city: '新加坡' },
+  { id: 'Asia/Tokyo', city: '东京' },
+  { id: 'UTC', city: 'UTC' },
+  { id: 'Europe/London', city: '伦敦' },
+  { id: 'America/New_York', city: '纽约' },
+  { id: 'America/Los_Angeles', city: '洛杉矶' },
+]
+const weekdayLabels = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日']
+const roomPlans = document.querySelector<HTMLElement>('#room-plans')!
+const roomPlansEmpty = document.querySelector<HTMLElement>('#room-plans-empty')!
+const roomLive = document.querySelector<HTMLElement>('#room-live')!
+const roomLiveTitle = document.querySelector<HTMLElement>('#room-live-title')!
+const roomLiveMeta = document.querySelector<HTMLElement>('#room-live-meta')!
+const roomStart = document.querySelector<HTMLButtonElement>('#room-start')!
+const roomLiveProgress = document.querySelector<HTMLElement>('#room-live-progress')!
+const roomLiveProgressNow = document.querySelector<HTMLElement>('#room-live-progress-now')!
+const roomLiveProgressList = document.querySelector<HTMLOListElement>('#room-live-progress-list')!
+const roomZoneButton = document.querySelector<HTMLButtonElement>('#room-zone-button')!
+const roomZoneMenu = document.querySelector<HTMLElement>('#room-zone-menu')!
+const roomZoneSearch = document.querySelector<HTMLInputElement>('#room-zone-search')!
+const roomZoneList = document.querySelector<HTMLElement>('#room-zone-list')!
+const roomZoneNote = document.querySelector<HTMLElement>('#room-zone-note')!
+const roomFilterKind = document.querySelector<HTMLSelectElement>('#room-filter-kind')!
+const roomFilterRole = document.querySelector<HTMLSelectElement>('#room-filter-role')!
+const roomFilterStatus = document.querySelector<HTMLSelectElement>('#room-filter-status')!
+const roomDialog = document.querySelector<HTMLDialogElement>('#room-dialog')!
+const roomDialogForm = document.querySelector<HTMLFormElement>('#room-dialog-form')!
+const roomDialogTitle = document.querySelector<HTMLElement>('#room-dialog-title')!
+const roomDialogBody = document.querySelector<HTMLElement>('#room-dialog-body')!
+const roomDialogError = document.querySelector<HTMLElement>('#room-dialog-error')!
+const roomDialogConfirm = document.querySelector<HTMLButtonElement>('#room-dialog-confirm')!
+let roomRoles: RoomRole[] = []
+let roomSchedule: RoomSchedule | null = null
+let roomLiveStatus = 'idle'
+let roomLiveSource = 'role'
+let roomActionPending = ''
+let roomLiveStages: { text?: string }[] = []
+let roomLiveStage = ''
+let roomStagePoll = 0
+let roomZonePick = 'Asia/Shanghai'
+let roomDialogMode = ''
+let roomDialogPlanId = ''
+let liveHostName = ''
+let tempLiveDraft = { source: 'role' as 'role' | 'tools', roleId: '', startAt: '', endAt: '' }
+
+function zoneOffset(id: string) {
+  try {
+    const part = new Intl.DateTimeFormat('en-US', { timeZone: id, timeZoneName: 'shortOffset' }).formatToParts(new Date()).find((item) => item.type === 'timeZoneName')
+    return (part?.value || 'UTC').replace('GMT', 'UTC')
+  } catch {
+    return 'UTC'
+  }
+}
+
+function roleName(id: string) {
+  return roomRoles.find((role) => role.id === id)?.name || '未命名'
+}
+
+function planWhen(plan: RoomPlan) {
+  if (plan.kind === 'once') return plan.date
+  return (plan.weekdays || []).map((day) => weekdayLabels[day]).join('、')
+}
+
+function planRange(plan: RoomPlan) {
+  return plan.endsNextDay ? `${plan.startTime}-次日 ${plan.endTime}` : `${plan.startTime}-${plan.endTime}`
+}
+
+function schedulePayload(extra: Record<string, unknown> = {}) {
+  const schedule = roomSchedule || {}
+  const publishedIds = new Set(roomRoles.filter((role) => role.published).map((role) => role.id))
+  const payload = {
+    enabled: Boolean(schedule.enabled),
+    startTime: schedule.startTime || '09:00',
+    endTime: schedule.endTime || '22:00',
+    replayUrl: schedule.replayUrl || '',
+    saveVideo: Boolean(schedule.saveVideo),
+    slots: schedule.slots || [],
+    virtualOnline: schedule.virtualOnline || 0,
+    plans: schedule.plans || [],
+    timezone: schedule.timezone || 'Asia/Shanghai',
+    ...extra,
+  }
+  if (publishedIds.size && Array.isArray(payload.plans)) {
+    payload.plans = payload.plans.filter((plan: RoomPlan) => publishedIds.has(plan.roleId))
+  }
+  return payload
+}
+
+function zonedInputValue(date: Date, timeZone: string) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date)
+  const pick = (type: string) => parts.find((item) => item.type === type)?.value || ''
+  return `${pick('year')}-${pick('month')}-${pick('day')}T${pick('hour')}:${pick('minute')}`
+}
+
+function shiftInput(value: string, minutes: number) {
+  const [date, time] = value.split('T')
+  const [year, month, day] = date.split('-').map(Number)
+  const [hour, minute] = time.split(':').map(Number)
+  return new Date(Date.UTC(year, month - 1, day, hour, minute + minutes)).toISOString().slice(0, 16)
+}
+
+function officialLive() {
+  return (roomLiveStatus === 'live' || roomLiveStatus === 'starting') && roomLiveSource !== 'tools'
+}
+
+function showRoomLiveProgress(state: { stage?: string, stages?: { text?: string }[] } = {}) {
+  const stages = Array.isArray(state.stages) ? state.stages : []
+  roomLiveProgress.hidden = false
+  roomLiveProgressNow.textContent = state.stage || stages.at(-1)?.text || '正在开播'
+  roomLiveProgressList.replaceChildren(...stages.map((item) => {
+    const line = document.createElement('li')
+    line.textContent = item.text || ''
+    return line
+  }))
+}
+
+function hideRoomLiveProgress() {
+  roomLiveProgress.hidden = true
+  roomLiveProgressList.replaceChildren()
+}
+
+function paintRoomLiveProgress() {
+  const official = roomLiveSource !== 'tools'
+  const starting = official && (roomActionPending === 'start' || roomLiveStatus === 'starting')
+  const liveWithStages = official && roomLiveStatus === 'live' && roomLiveStages.length > 0
+  if (starting || liveWithStages) {
+    showRoomLiveProgress({
+      stage: roomLiveStage || (starting ? '正在开播' : roomLiveStages.at(-1)?.text || ''),
+      stages: roomLiveStages.length ? roomLiveStages : (starting ? [{ text: '正在开播' }] : []),
+    })
+    return
+  }
+  hideRoomLiveProgress()
+}
+
+async function pollRoomLiveStages() {
+  window.clearInterval(roomStagePoll)
+  const tick = async () => {
+    const state = await client().liveAdmin().catch(() => fetch('/api/live').then((response) => response.json()).catch(() => null))
+    if (!state) return
+    roomLiveStatus = state.status || roomLiveStatus
+    if (state.source) roomLiveSource = state.source === 'tools' ? 'tools' : 'role'
+    roomLiveStages = Array.isArray(state.stages) ? state.stages : roomLiveStages
+    roomLiveStage = state.stage || roomLiveStages.at(-1)?.text || roomLiveStage
+    paintRoomLive()
+  }
+  await tick()
+  roomStagePoll = window.setInterval(() => { tick().catch(() => {}) }, 400)
+}
+
+function stopRoomLiveStagePoll() {
+  window.clearInterval(roomStagePoll)
+  roomStagePoll = 0
+}
+
+function paintRoomLive() {
+  const schedule = roomSchedule
+  const plan = schedule?.currentPlan
+  const active = roomRoles.find((role) => role.active)
+  const temp = schedule?.tempLive
+  const tempName = temp?.source === 'role' && temp.roleId ? roleName(temp.roleId) : ''
+  const name = officialLive() ? (liveHostName || tempName || (plan ? roleName(plan.roleId) : (active?.name || ''))) : (plan ? roleName(plan.roleId) : (active?.name || ''))
+  const onAir = officialLive()
+  const officialClosing = roomLiveStatus === 'closing' && roomLiveSource !== 'tools'
+  const showStop = onAir || roomActionPending === 'start'
+  roomLive.classList.toggle('is-live', onAir)
+  roomStart.textContent = showStop ? '立即停播' : '立即开播'
+  roomStart.disabled = roomActionPending === 'stop' || officialClosing || (roomLiveStatus === 'starting' && roomLiveSource === 'tools')
+  if (roomActionPending === 'start') roomLiveTitle.textContent = '● 正在开播'
+  else if (roomActionPending === 'stop') roomLiveTitle.textContent = '● 正在停播'
+  else if (onAir && roomLiveStatus === 'live') roomLiveTitle.textContent = `● 直播中${name ? ` · ${name}` : ''}`
+  else if (onAir) roomLiveTitle.textContent = `● 正在开播${name ? ` · ${name}` : ''}`
+  else if (officialClosing) roomLiveTitle.textContent = '● 正在结束'
+  else roomLiveTitle.textContent = '● 未开播'
+  if (onAir && plan) roomLiveMeta.textContent = `${plan.startTime} 开播 · 当前时段 ${planRange(plan)}`
+  else if (onAir) roomLiveMeta.textContent = '当前没有排期时段'
+  else roomLiveMeta.textContent = schedule?.nextStart ? `下次开播 ${schedule.nextStart}` : '当前没有排期'
+  const zone = schedule?.timezone || 'Asia/Shanghai'
+  roomZoneButton.textContent = `排期时区 ${zone} (${zoneOffset(zone)})`
+  paintRoomLiveProgress()
+}
+
+function renderRoomPlans() {
+  const kind = roomFilterKind.value
+  const role = roomFilterRole.value
+  const status = roomFilterStatus.value
+  const plans = (roomSchedule?.plans || []).filter((plan) => {
+    if (kind && plan.kind !== kind) return false
+    if (role && plan.roleId !== role) return false
+    if (status === 'on' && !plan.enabled) return false
+    if (status === 'off' && plan.enabled) return false
+    return true
+  })
+  roomPlans.replaceChildren()
+  roomPlansEmpty.hidden = plans.length > 0
+  for (const plan of plans) {
+    const row = document.createElement('div')
+    row.className = 'room-plan'
+    const actions = document.createElement('div')
+    actions.className = 'room-plan-actions'
+    const edit = document.createElement('button')
+    edit.type = 'button'
+    edit.textContent = '编辑'
+    edit.addEventListener('click', () => openPlanEditor(plan))
+    const toggle = document.createElement('button')
+    toggle.type = 'button'
+    toggle.textContent = plan.enabled ? '停用' : '启用'
+    toggle.addEventListener('click', () => openPlanConfirm(plan.enabled ? 'disable' : 'enable', plan))
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.textContent = '删除'
+    remove.addEventListener('click', () => openPlanConfirm('delete', plan))
+    actions.append(edit, toggle, remove)
+    for (const text of [plan.kind === 'weekly' ? '每周重复' : '单次', planWhen(plan), planRange(plan), roleName(plan.roleId), plan.enabled ? '已启用' : '已停用', plan.recordReplay ? '录制' : '不录制']) {
+      const cell = document.createElement('span')
+      cell.textContent = text
+      row.append(cell)
+    }
+    row.append(actions)
+    roomPlans.append(row)
+  }
+}
+
+function renderZoneList() {
+  const query = roomZoneSearch.value.trim().toLowerCase()
+  roomZoneList.replaceChildren()
+  for (const zone of roomZones) {
+    const offset = zoneOffset(zone.id)
+    const label = `${zone.id} (${offset})`
+    const haystack = `${label} ${zone.city}`.toLowerCase()
+    if (query && !haystack.includes(query) && !offset.toLowerCase().includes(query)) continue
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = `${zone.city} · ${label}`
+    button.setAttribute('aria-pressed', String(zone.id === roomZonePick))
+    button.addEventListener('click', () => {
+      roomZonePick = zone.id
+      const next = roomSchedule?.nextStart ? `下一次开播 ${roomSchedule.nextStart}。` : ''
+      roomZoneNote.textContent = `更改时区前，以新时区预览下一次开播时间并确认。${next}`
+      renderZoneList()
+    })
+    roomZoneList.append(button)
+  }
+}
+
+function fillRoleFilter() {
+  const current = roomFilterRole.value
+  roomFilterRole.replaceChildren()
+  const all = document.createElement('option')
+  all.value = ''
+  all.textContent = '全部角色'
+  roomFilterRole.append(all)
+  for (const role of roomRoles.filter((item) => item.published)) {
+    const option = document.createElement('option')
+    option.value = role.id
+    option.textContent = role.name
+    roomFilterRole.append(option)
+  }
+  if ([...roomFilterRole.options].some((option) => option.value === current)) roomFilterRole.value = current
+}
+
+async function paintRoom() {
+  const [schedule, roles] = await Promise.all([client().getSchedule(), client().getRoles()])
+  roomSchedule = schedule
+  roomRoles = roles.roles || []
+  fillRoleFilter()
+  paintRoomLive()
+  renderRoomPlans()
+}
+
+function closeRoomDialog() {
+  roomDialog.close()
+  roomDialogMode = ''
+  roomDialogPlanId = ''
+}
+
+function openPlanConfirm(mode: string, plan: RoomPlan) {
+  roomDialogMode = mode
+  roomDialogPlanId = plan.id
+  roomDialogError.textContent = ''
+  const when = `${planWhen(plan)} ${planRange(plan)} · ${roleName(plan.roleId)}`
+  if (mode === 'delete') {
+    roomDialogTitle.textContent = '删除排期'
+    roomDialogBody.textContent = `${when}。删除后该时段不再自动开播。已有直播继续至手动停播或结束。`
+    roomDialogConfirm.textContent = '确认操作'
+  } else if (mode === 'disable') {
+    roomDialogTitle.textContent = '停用排期'
+    roomDialogBody.textContent = `${when}。停用后该时段不再自动开播。已有直播继续至手动停播或结束。`
+    roomDialogConfirm.textContent = '确认操作'
+  } else {
+    roomDialogTitle.textContent = '启用排期'
+    roomDialogBody.textContent = `${when}。启用后，开放时段内会自动开播。`
+    roomDialogConfirm.textContent = '确认操作'
+  }
+  roomDialog.showModal()
+}
+
+function todayInZone(zone: string) {
+  try {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date()).map((part) => [part.type, part.value]))
+    return `${parts.year}-${parts.month}-${parts.day}`
+  } catch {
+    return ''
+  }
+}
+
+function openPlanEditor(plan?: RoomPlan) {
+  const published = roomRoles.filter((role) => role.published)
+  roomDialogMode = 'edit'
+  roomDialogPlanId = plan?.id || ''
+  roomDialogError.textContent = ''
+  roomDialogTitle.textContent = plan ? '编辑排期' : '新增排期'
+  roomDialogConfirm.textContent = '保存排期'
+  roomDialogBody.replaceChildren()
+  if (!published.length) {
+    roomDialogBody.textContent = '请先发布角色卡。'
+    roomDialogConfirm.disabled = true
+    roomDialog.showModal()
+    return
+  }
+  roomDialogConfirm.disabled = false
+  const kind = plan?.kind || 'once'
+  const grid = document.createElement('div')
+  grid.className = 'room-form-grid'
+  const kindLabel = document.createElement('label')
+  kindLabel.textContent = '重复方式'
+  const once = document.createElement('input')
+  once.type = 'radio'
+  once.name = 'room-kind'
+  once.value = 'once'
+  once.checked = kind === 'once'
+  const weekly = document.createElement('input')
+  weekly.type = 'radio'
+  weekly.name = 'room-kind'
+  weekly.value = 'weekly'
+  weekly.checked = kind === 'weekly'
+  const onceText = document.createElement('span')
+  onceText.textContent = ' 单次 '
+  const weeklyText = document.createElement('span')
+  weeklyText.textContent = ' 每周重复'
+  kindLabel.append(once, onceText, weekly, weeklyText)
+  const roleLabel = document.createElement('label')
+  roleLabel.textContent = '开播角色'
+  const roleSearch = document.createElement('input')
+  roleSearch.placeholder = '搜索角色名…'
+  const roleSelect = document.createElement('select')
+  roleSelect.dataset.field = 'role'
+  const addRoleOptions = () => {
+    const query = roleSearch.value.trim()
+    roleSelect.replaceChildren()
+    for (const role of published) {
+      if (query && !role.name.includes(query)) continue
+      const option = document.createElement('option')
+      option.value = role.id
+      option.textContent = role.name
+      roleSelect.append(option)
+    }
+    const selected = plan?.roleId || published[0].id
+    if ([...roleSelect.options].some((option) => option.value === selected)) roleSelect.value = selected
+  }
+  roleSearch.addEventListener('input', addRoleOptions)
+  addRoleOptions()
+  roleLabel.append(roleSearch, roleSelect)
+  const dateLabel = document.createElement('label')
+  dateLabel.textContent = '日期'
+  const date = document.createElement('input')
+  date.type = 'date'
+  date.dataset.field = 'date'
+  date.min = todayInZone(roomSchedule?.timezone || 'Asia/Shanghai')
+  date.value = plan?.date || date.min
+  dateLabel.append(date)
+  const startLabel = document.createElement('label')
+  startLabel.textContent = '开始时间'
+  const start = document.createElement('input')
+  start.type = 'time'
+  start.dataset.field = 'start'
+  start.value = plan?.startTime || '19:00'
+  startLabel.append(start)
+  const endLabel = document.createElement('label')
+  endLabel.textContent = '结束时间'
+  const end = document.createElement('input')
+  end.type = 'time'
+  end.dataset.field = 'end'
+  end.value = plan?.endTime || '21:00'
+  endLabel.append(end)
+  grid.append(kindLabel, roleLabel, dateLabel, startLabel, endLabel)
+  const days = document.createElement('div')
+  days.className = 'room-weekdays'
+  const selectedDays = new Set(plan?.weekdays || [1, 3, 5])
+  for (let index = 1; index <= 7; index += 1) {
+    const chip = document.createElement('button')
+    chip.type = 'button'
+    chip.textContent = weekdayLabels[index]
+    chip.setAttribute('aria-pressed', String(selectedDays.has(index)))
+    chip.addEventListener('click', () => chip.setAttribute('aria-pressed', String(chip.getAttribute('aria-pressed') !== 'true')))
+    days.append(chip)
+  }
+  const nextDay = document.createElement('label')
+  nextDay.className = 'role-check'
+  const nextInput = document.createElement('input')
+  nextInput.type = 'checkbox'
+  nextInput.dataset.field = 'next'
+  nextInput.checked = plan?.endsNextDay === true
+  nextDay.append(nextInput, document.createTextNode(' 次日结束'))
+  const recordLabel = document.createElement('label')
+  recordLabel.className = 'role-check'
+  const recordInput = document.createElement('input')
+  recordInput.type = 'checkbox'
+  recordInput.dataset.field = 'record'
+  recordInput.checked = plan?.recordReplay === true
+  recordLabel.append(recordInput, document.createTextNode(' 开启录制回放'))
+  const help = document.createElement('p')
+  help.className = 'room-help'
+  help.textContent = '跨午夜：勾选「次日结束」；结束时间须晚于开始。时区由直播间设置统一指定，时间字段按该时区展示。'
+  const syncKind = () => {
+    const weeklyOn = weekly.checked
+    days.hidden = !weeklyOn
+    dateLabel.hidden = weeklyOn
+  }
+  once.addEventListener('change', syncKind)
+  weekly.addEventListener('change', syncKind)
+  syncKind()
+  roomDialogBody.append(grid, days, nextDay, recordLabel, help)
+  roomDialog.showModal()
+}
+
+function openStartDialog() {
+  const published = roomRoles.filter((role) => role.published)
+  roomDialogMode = 'start'
+  roomDialogError.textContent = ''
+  roomDialogTitle.textContent = '立即开播'
+  roomDialogConfirm.textContent = '下一步'
+  roomDialogBody.replaceChildren()
+  const status = document.createElement('p')
+  status.textContent = officialLive() ? '当前正在直播，确认后可插入临时场次。' : '当前状态：已停播'
+  roomDialogBody.append(status)
+  if (!published.length) {
+    roomDialogBody.append(document.createTextNode('请先发布角色卡。'))
+    roomDialogConfirm.disabled = true
+  } else {
+    roomDialogConfirm.disabled = false
+    const select = document.createElement('select')
+    select.dataset.field = 'role'
+    for (const role of published) {
+      const option = document.createElement('option')
+      option.value = role.id
+      option.textContent = role.name
+      if (role.active) option.selected = true
+      select.append(option)
+    }
+    const label = document.createElement('label')
+    label.textContent = '选择已发布角色卡'
+    label.append(select)
+    roomDialogBody.append(label)
+  }
+  roomDialog.showModal()
+}
+
+function openConfigureDialog(source: 'role' | 'tools', roleId: string) {
+  const zone = roomSchedule?.timezone || 'Asia/Shanghai'
+  const startAt = tempLiveDraft.startAt || zonedInputValue(new Date(), zone)
+  const endAt = tempLiveDraft.endAt || shiftInput(startAt, 60)
+  tempLiveDraft = { source, roleId, startAt, endAt }
+  roomDialogMode = 'configure'
+  roomDialogError.textContent = ''
+  roomDialogTitle.textContent = '配置直播'
+  roomDialogConfirm.textContent = '确认开播'
+  roomDialogConfirm.disabled = false
+  roomDialogBody.replaceChildren()
+  const startLabel = document.createElement('label')
+  startLabel.textContent = '开始时间'
+  const startInput = document.createElement('input')
+  startInput.type = 'datetime-local'
+  startInput.dataset.field = 'startAt'
+  startInput.value = startAt
+  startLabel.append(startInput)
+  const endLabel = document.createElement('label')
+  endLabel.textContent = '结束时间'
+  const endInput = document.createElement('input')
+  endInput.type = 'datetime-local'
+  endInput.dataset.field = 'endAt'
+  endInput.value = endAt
+  endLabel.append(endInput)
+  const help = document.createElement('p')
+  help.className = 'room-help'
+  help.textContent = `时间按排期时区 ${zone} 填写，必须同时设置开始和结束。`
+  roomDialogBody.append(startLabel, endLabel, help)
+  roomDialog.showModal()
+}
+
+function openConflictDialog(conflicts: { label?: string, name?: string, date?: string, startTime?: string, endTime?: string }[]) {
+  roomDialogMode = 'conflict'
+  roomDialogError.textContent = ''
+  roomDialogTitle.textContent = '排期冲突'
+  roomDialogConfirm.textContent = '确认停播这些时段'
+  roomDialogConfirm.disabled = false
+  roomDialogBody.replaceChildren()
+  const intro = document.createElement('p')
+  intro.textContent = '这次临时开播会停掉以下排期的当前这一次，确认后保存。'
+  roomDialogBody.append(intro)
+  for (const conflict of conflicts) {
+    const line = document.createElement('p')
+    line.textContent = conflict.label || `${conflict.name || '未命名'} ${conflict.date || ''} ${conflict.startTime || ''}-${conflict.endTime || ''}`
+    roomDialogBody.append(line)
+  }
+  roomDialog.showModal()
+}
+
+function readConfigureTimes() {
+  const startAt = (roomDialogBody.querySelector('[data-field="startAt"]') as HTMLInputElement).value.slice(0, 16)
+  const endAt = (roomDialogBody.querySelector('[data-field="endAt"]') as HTMLInputElement).value.slice(0, 16)
+  tempLiveDraft = { ...tempLiveDraft, startAt, endAt }
+  return { startAt, endAt }
+}
+
+async function saveTempLiveDraft(confirmConflicts: boolean) {
+  const draft = { ...tempLiveDraft }
+  roomDialogConfirm.disabled = true
+  roomDialogConfirm.textContent = '正在开播'
+  roomActionPending = 'start'
+  closeRoomDialog()
+  paintRoomLive()
+  showNote('正在开播')
+  const officialStart = draft.source !== 'tools'
+  if (officialStart) {
+    roomLiveStages = [{ text: '正在开播' }]
+    roomLiveStage = '正在开播'
+    paintRoomLiveProgress()
+  }
+  try {
+    const pending = client().saveTempLive({
+      source: draft.source,
+      roleId: draft.roleId,
+      startAt: draft.startAt,
+      endAt: draft.endAt,
+      confirmConflicts,
+    })
+    if (officialStart) pollRoomLiveStages().catch(() => {})
+    await pending
+    tempLiveDraft = { source: 'role', roleId: '', startAt: '', endAt: '' }
+    roomSchedule = await client().getSchedule()
+    await refreshLive()
+    showNote('临时开播已保存')
+  } catch (reason) {
+    await refreshLive().catch(() => {})
+    throw reason
+  } finally {
+    if (officialStart) stopRoomLiveStagePoll()
+    roomActionPending = ''
+    paintRoomLive()
+  }
+}
+
+function openStopDialog() {
+  roomDialogMode = 'stop'
+  roomDialogError.textContent = ''
+  roomDialogTitle.textContent = '立即停播'
+  roomDialogConfirm.textContent = '确认停播'
+  roomDialogConfirm.disabled = !officialLive() && roomActionPending !== 'start'
+  roomDialogBody.replaceChildren()
+  for (const line of ['结束当前直播', '暂停本时段自动开播']) {
+    const paragraph = document.createElement('p')
+    paragraph.textContent = line
+    roomDialogBody.append(paragraph)
+  }
+  roomDialog.showModal()
+}
+
+async function saveRoom(extra: Record<string, unknown>) {
+  const saved = await client().saveSchedule(schedulePayload(extra))
+  roomSchedule = saved
+  paintRoomLive()
+  renderRoomPlans()
+  showSchedule(saved)
+}
+
+roomZoneButton.addEventListener('click', () => {
+  roomZonePick = roomSchedule?.timezone || 'Asia/Shanghai'
+  roomZoneMenu.hidden = !roomZoneMenu.hidden
+  roomZoneNote.textContent = `更改时区前，以新时区预览下一次开播时间并确认。${roomSchedule?.nextStart ? `下一次开播 ${roomSchedule.nextStart}。` : ''}`
+  renderZoneList()
+})
+roomZoneSearch.addEventListener('input', renderZoneList)
+document.querySelector<HTMLButtonElement>('#room-zone-save')!.addEventListener('click', async () => {
+  try {
+    await saveRoom({ timezone: roomZonePick })
+    roomZoneMenu.hidden = true
+    showNote('排期时区已保存')
+  } catch (reason) {
+    showError(reason)
+  }
+})
+for (const filter of [roomFilterKind, roomFilterRole, roomFilterStatus]) filter.addEventListener('change', renderRoomPlans)
+document.querySelector<HTMLButtonElement>('#room-add')!.addEventListener('click', () => openPlanEditor())
+roomStart.addEventListener('click', () => {
+  if (officialLive() || roomActionPending === 'start') openStopDialog()
+  else openStartDialog()
+})
+document.querySelector<HTMLButtonElement>('#room-dialog-cancel')!.addEventListener('click', () => {
+  if (roomDialogMode === 'conflict') {
+    openConfigureDialog(tempLiveDraft.source, tempLiveDraft.roleId)
+    return
+  }
+  closeRoomDialog()
+})
+roomDialogForm.addEventListener('submit', async (event) => {
+  event.preventDefault()
+  roomDialogError.textContent = ''
+  try {
+    if (roomDialogMode === 'edit') {
+      const weeklyOn = (roomDialogBody.querySelector('input[value="weekly"]') as HTMLInputElement).checked
+      const weekdays = [...roomDialogBody.querySelectorAll<HTMLButtonElement>('.room-weekdays button')]
+        .map((button, index) => button.getAttribute('aria-pressed') === 'true' ? index + 1 : 0)
+        .filter((day) => day > 0)
+      const plan: RoomPlan = {
+        id: roomDialogPlanId || Math.random().toString(16).slice(2, 12),
+        kind: weeklyOn ? 'weekly' : 'once',
+        roleId: (roomDialogBody.querySelector('[data-field="role"]') as HTMLSelectElement).value,
+        date: weeklyOn ? '' : (roomDialogBody.querySelector('[data-field="date"]') as HTMLInputElement).value,
+        weekdays: weeklyOn ? weekdays : [],
+        startTime: (roomDialogBody.querySelector('[data-field="start"]') as HTMLInputElement).value,
+        endTime: (roomDialogBody.querySelector('[data-field="end"]') as HTMLInputElement).value,
+        endsNextDay: (roomDialogBody.querySelector('[data-field="next"]') as HTMLInputElement).checked,
+        enabled: roomSchedule?.plans?.find((item) => item.id === roomDialogPlanId)?.enabled !== false,
+        recordReplay: (roomDialogBody.querySelector('[data-field="record"]') as HTMLInputElement).checked,
+      }
+      const plans = (roomSchedule?.plans || []).filter((item) => item.id !== plan.id)
+      plans.push(plan)
+      await saveRoom({ plans })
+      closeRoomDialog()
+      showNote('排期已保存')
+      return
+    }
+    if (roomDialogMode === 'delete' || roomDialogMode === 'disable' || roomDialogMode === 'enable') {
+      const plans = (roomSchedule?.plans || []).flatMap((plan) => {
+        if (plan.id !== roomDialogPlanId) return [plan]
+        if (roomDialogMode === 'delete') return []
+        return [{ ...plan, enabled: roomDialogMode === 'enable' }]
+      })
+      const note = roomDialogMode === 'delete' ? '排期已删除' : '排期已更新'
+      await saveRoom({ plans })
+      closeRoomDialog()
+      showNote(note)
+      return
+    }
+    if (roomDialogMode === 'start') {
+      const roleId = (roomDialogBody.querySelector('[data-field="role"]') as HTMLSelectElement).value
+      tempLiveDraft = { source: 'role', roleId, startAt: '', endAt: '' }
+      openConfigureDialog('role', roleId)
+      return
+    }
+    if (roomDialogMode === 'configure') {
+      const { startAt, endAt } = readConfigureTimes()
+      const preview = await client().previewTempLive({
+        source: tempLiveDraft.source,
+        roleId: tempLiveDraft.roleId,
+        startAt,
+        endAt,
+      })
+      if (preview.conflicts?.length) {
+        openConflictDialog(preview.conflicts)
+        return
+      }
+      await saveTempLiveDraft(true)
+      return
+    }
+    if (roomDialogMode === 'conflict') {
+      await saveTempLiveDraft(true)
+      return
+    }
+    if (roomDialogMode === 'stop') {
+      if (!officialLive() && roomActionPending !== 'start') throw new Error('当前没有正式直播')
+      roomDialogConfirm.disabled = true
+      roomDialogConfirm.textContent = '正在停播'
+      roomActionPending = 'stop'
+      closeRoomDialog()
+      paintRoomLive()
+      showNote('正在停播')
+      try {
+        await saveRoom({ pauseCurrent: true, manualHold: false })
+        await client().stopLive()
+        stopRoomLiveStagePoll()
+        hideRoomLiveProgress()
+        roomLiveStages = []
+        roomLiveStage = ''
+        await refreshLive()
+        showNote('已停播，本时段暂停自动开播')
+      } finally {
+        roomActionPending = ''
+        paintRoomLive()
+      }
+    }
+  } catch (reason) {
+    if (roomDialog.open) roomDialogError.textContent = reason instanceof Error ? reason.message : '操作失败'
+    else showError(reason)
+  }
+})
 setInterval(() => { refreshLive().catch(() => {}) }, 3000)

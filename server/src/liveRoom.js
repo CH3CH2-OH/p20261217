@@ -1,5 +1,8 @@
-import { createDialoguePolicy } from './dialoguePolicy.js'
+import { randomUUID } from 'node:crypto'
+import { createDialoguePolicy, speechHoldMs } from './dialoguePolicy.js'
+import { createFaceDirector } from './faceSwitch.js'
 import { buildLiveControl } from './liveControl.js'
+import { kkAmount } from './kkAmount.js'
 
 function httpError(status, message) {
   return Object.assign(new Error(message), { status })
@@ -18,7 +21,7 @@ function emptyMonitor() {
   return { whepUrl: null, rtmp: [], warning: null, billedSeconds: null, image: null }
 }
 
-export function createLiveRoom({ openSession, now = () => Date.now(), schedule = (fn, ms) => setTimeout(fn, ms), cancel = (id) => clearTimeout(id), dialoguePolicy = 'latest', hostName = () => '' }) {
+export function createLiveRoom({ openSession, now = () => Date.now(), schedule = (fn, ms) => setTimeout(fn, ms), cancel = (id) => clearTimeout(id), dialoguePolicy = 'latest', hostName = () => '', onRead = async () => {}, onReturn = () => {}, playbackPath = '/media/live.flv', onSession = () => {}, onSessionReleased = () => {}, faceRules = () => null }) {
   function characterName() {
     const name = String(hostName() || '').trim()
     return name || '主播'
@@ -27,17 +30,33 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
   let status = 'idle'
   let sessionId = null
   let handle = null
+  let starting = null
   let monitor = emptyMonitor()
   let replying = null
+  let caption = ''
+  let captionTimer = null
+  let chats = []
+  let stages = []
+  let director = null
+  let pendingRound = null
+  const captionGraceMs = 600
+  const captionFallbackMs = 4000
   const dialogue = createDialoguePolicy(dialoguePolicy, {
     now,
     schedule,
     cancel,
-    deliver(line) {
+    async deliver(line) {
       if (status !== 'live' || !handle) return
-      replying = { nickname: String(line.nickname || '').trim() || '观众', text: String(line.text || '') }
-      return handle.userText(line.text, line.nickname)
+      replying = {
+        nickname: String(line.nickname || '').trim() || '观众',
+        text: String(line.text || ''),
+        ...(line.id ? { id: line.id } : {}),
+      }
+      await onRead(line)
+      await handle.userText(line.text, line.nickname)
+      pendingRound = { viewerText: String(line.text || ''), replyText: '' }
     },
+    onReturn,
   })
 
   function emit(event) {
@@ -46,19 +65,80 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
   function emitState() {
     emit({ type: 'live.state', ...publicState() })
   }
-  function publicState() {
-    return { status, sessionId, playbackUrl: status === 'live' ? '/media/live.flv' : null }
+  function rememberChat(message) {
+    chats = [...chats, message].slice(-50)
   }
-  function reset() {
+  function publicState() {
+    return { status, sessionId, playbackUrl: status === 'live' ? playbackPath : null, caption, chats, stages, stage: stages.at(-1)?.text || '' }
+  }
+  function reset(released = false) {
+    const ended = sessionId
     status = 'idle'
     sessionId = null
     handle = null
+    starting = null
+    if (released && ended) onSessionReleased(ended)
     monitor = emptyMonitor()
+    clearCaptionTimer()
     replying = null
+    caption = ''
+    chats = []
+    stages = []
+    director = null
+    pendingRound = null
     dialogue.reset()
     emitState()
   }
+  function clearCaptionTimer() {
+    if (captionTimer == null) return
+    cancel(captionTimer)
+    captionTimer = null
+  }
+  function hideCaption() {
+    clearCaptionTimer()
+    if (!caption && !replying) return
+    caption = ''
+    replying = null
+    emit({ type: 'speech', say: '', hostName: characterName(), replyTo: null })
+  }
+  function holdCaption(ms) {
+    clearCaptionTimer()
+    captionTimer = schedule(() => {
+      captionTimer = null
+      hideCaption()
+    }, ms)
+    if (captionTimer && typeof captionTimer.unref === 'function') captionTimer.unref()
+  }
+  function rememberStage(text) {
+    const value = String(text || '').trim()
+    if (!value || stages.at(-1)?.text === value) return
+    stages = [...stages, { text: value, at: now() }].slice(-20)
+    emitState()
+  }
+  function sdkStageText(event) {
+    if (!event?.type || event.type === 'speech.started') return ''
+    if (event.type === 'session.ready') return '真正在开播'
+    if (event.type === 'rtmp.status') {
+      const host = event.host ? ` ${event.host}` : ''
+      const state = String(event.state || '')
+      if (state === 'connecting' || state === 'starting') return `正在推流${host}`
+      if (state === 'live' || state === 'connected') return `推流已接通${host}${state ? ` ${state}` : ''}`
+      return `推流${host}${state ? ` ${state}` : ''}${event.error ? ` ${event.error}` : ''}`.trim()
+    }
+    if (event.type === 'image.changed') return event.image ? `画面已切换 ${event.image}` : '画面已切换'
+    if (event.type === 'session.warning') {
+      if (event.warning === 'stall') return `画面停顿 ${event.seconds || 0} 秒`
+      if (event.warning === 'expiring') return '约 60 秒后结束'
+      return String(event.warning || '会话警告')
+    }
+    if (event.type === 'error') return String(event.message || event.error || 'SDK 返回错误')
+    if (event.type === 'session.closed') return event.reason ? `会话已关闭 ${event.reason}` : '会话已关闭'
+    if (event.type === 'segment.started') return '画面开始播出'
+    if (event.type === 'idle.accepted') return '待机动作已就绪'
+    return `SDK ${event.type}`
+  }
   function remember(event) {
+    rememberStage(sdkStageText(event))
     if (event.type === 'rtmp.status') {
       const item = { index: event.index, host: event.host, state: event.state, error: event.error || null }
       monitor.rtmp = monitor.rtmp.filter((entry) => entry.index !== item.index).concat(item)
@@ -93,67 +173,132 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
     async start(config) {
       if (!configured(config)) throw httpError(400, '请先在管理后台完成 Guhwoo 配置')
       if (status !== 'idle') throw httpError(409, '已有一场直播')
+      caption = ''
+      chats = []
+      stages = []
+      director = null
+      pendingRound = null
+      dialogue.reset()
       status = 'starting'
+      rememberStage('正在开播')
       emitState()
-      try {
-        handle = await openSession(config)
-        sessionId = handle.sessionId
-        monitor.whepUrl = handle.whepUrl || null
-        handle.subscribe((event) => {
-          remember(event)
-          if (event.type === 'speech.started') {
-            emit({ type: 'speech', say: event.say, start: event.start, end: event.end, hostName: characterName(), replyTo: replying })
-            emit({ type: 'chat', from: 'character', playerId: null, nickname: characterName(), avatarUrl: '', text: event.say })
-            dialogue.spoken(event)
-          } else if (event.type === 'session.warning' && event.warning === 'expiring') {
-            emit({ type: 'session.warning', warning: 'expiring' })
-          } else if (event.type === 'session.closed') {
-            const reason = event.reason
-            reset()
-            emit({ type: 'session.closed', reason })
+      starting = (async () => {
+        try {
+          handle = await openSession({
+            ...config,
+            onProgress: (text) => rememberStage(text),
+            onEvent: (event) => remember(event),
+          })
+          sessionId = handle.sessionId
+          onSession(sessionId || '')
+          monitor.whepUrl = handle.whepUrl || null
+          const rules = config.faceRules !== undefined ? config.faceRules : faceRules()
+          director = rules ? createFaceDirector(rules) : null
+          pendingRound = null
+          handle.subscribe((event) => {
+            remember(event)
+            if (event.type === 'image.changed') director?.noteImage(event.image || 'character')
+            if (event.type === 'speech.started' && pendingRound) pendingRound.replyText += event.say || ''
+            if (event.type === 'speech.started') {
+              caption = event.say || ''
+              const hostLine = { type: 'chat', id: randomUUID(), from: 'character', playerId: null, nickname: characterName(), avatarUrl: '', text: event.say }
+              rememberChat(hostLine)
+              emit({ type: 'speech', say: event.say, start: event.start, end: event.end, hostName: characterName(), replyTo: replying })
+              emit(hostLine)
+              dialogue.spoken(event)
+              holdCaption(speechHoldMs(event) || captionFallbackMs)
+            } else if (event.type === 'segment.ended') {
+              if (caption) holdCaption(captionGraceMs)
+              if (pendingRound && director && handle) {
+                const next = director.finishRound(pendingRound)
+                pendingRound = null
+                if (next?.image && next.image !== director.currentSdkId()) {
+                  try {
+                    handle.command({ type: 'image', image: next.image })
+                    director.noteImage(next.image)
+                  } catch {
+                    // 切图失败时保持当前画面
+                  }
+                }
+              }
+            } else if (event.type === 'session.warning' && event.warning === 'expiring') {
+              emit({ type: 'session.warning', warning: 'expiring' })
+            } else if (event.type === 'session.closed') {
+              const reason = event.reason
+              reset(true)
+              emit({ type: 'session.closed', reason })
+            }
+          })
+          await handle.ready()
+          status = 'live'
+          emitState()
+          return publicState()
+        } catch (error) {
+          let released = false
+          if (handle) {
+            try {
+              await handle.close()
+              released = true
+            } catch {
+              released = false
+            }
           }
-        })
-        await handle.ready()
-        status = 'live'
-        emitState()
-        return publicState()
-      } catch (error) {
-        if (handle) await handle.close().catch(() => {})
-        reset()
-        if (error.status === 402 || error.status === 429 || error.status === 503) throw error
-        throw httpError(502, error.message || '直播启动失败')
-      }
+          reset(released)
+          if (error.status === 429) throw httpError(429, 'Guhwoo 当前套餐的并发会话已满，请先结束占用中的直播或测试')
+          if (error.status === 503) throw httpError(503, 'Guhwoo 暂时没有空闲渲染，请稍后重试')
+          if (error.status === 402) throw error
+          throw httpError(502, error.message || '直播启动失败')
+        } finally {
+          starting = null
+        }
+      })()
+      return starting
     },
     async stop() {
+      if (starting) await starting.catch(() => {})
       if (status === 'idle') throw httpError(409, '当前没有直播')
       status = 'closing'
       emitState()
       try {
         await handle.close()
-        reset()
+        reset(true)
         return { status: 'idle' }
       } catch {
-        reset()
+        reset(false)
         throw httpError(502, '直播已在本地结束，但 Guhwoo 会话关闭失败')
       }
     },
-    async chat(player, text, tier = '', seconds = 0, price = null) {
+    async chat(player, text, tier = '', seconds = 0, price = null, id = '') {
       const value = text.trim()
       if (!value) throw httpError(400, '评论不能为空')
       if (points(value) > 200) throw httpError(400, '评论不能超过 200 字')
       const tone = ['blue', 'green', 'yellow', 'red'].includes(tier) ? tier : ''
       const duration = Number.isInteger(seconds) && seconds > 0 && seconds <= 86400 ? seconds : 0
-      const amount = Number.isInteger(price) && price >= 0 ? price : null
-      emit({
+      const amount = kkAmount(price)
+      const messageId = (typeof id === 'string' && id.trim()) || randomUUID()
+      const chat = {
         type: 'chat',
+        id: messageId,
         from: 'viewer',
         playerId: player.playerId,
         nickname: player.nickname,
         avatarUrl: player.avatarUrl,
         text: value,
+        sentAt: now(),
         ...(tone ? { tier: tone, ...(amount !== null ? { price: amount } : {}), ...(duration ? { seconds: duration } : {}) } : {}),
-      })
-      if (status === 'live' && handle) await dialogue.offer({ text: value, nickname: player.nickname })
+      }
+      rememberChat(chat)
+      emit(chat)
+      if (status === 'live' && handle) {
+        await dialogue.offer({
+          text: value,
+          nickname: player.nickname,
+          id: messageId,
+          tier: tone,
+          seconds: duration,
+          sentAt: now(),
+        })
+      }
     },
     control(input) {
       if (status !== 'live' || !handle) throw httpError(409, '当前没有直播')

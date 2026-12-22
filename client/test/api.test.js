@@ -9,7 +9,10 @@ test('role copy uses the admin bearer token', async () => {
     return { ok: true, json: async () => ({ roles: [] }) }
   })
   await client.copyRole('role/1')
+  await client.activateRole('role/1')
   assert.equal(calls[0][0], 'http://localhost:3000/api/admin/roles/role%2F1/copy')
+  assert.equal(calls[1][0], 'http://localhost:3000/api/admin/roles/role%2F1/activate')
+  assert.equal(calls[1][1], 'POST')
   assert.equal(calls[0][1], 'POST')
   assert.equal(calls[0][2], 'Bearer secret')
 })
@@ -25,6 +28,31 @@ test('product save uses the admin bearer token', async () => {
   assert.equal(calls[0][1], 'PUT')
   assert.equal(calls[0][2], 'Bearer secret')
   assert.match(calls[0][3], /rose/)
+})
+
+test('recording library reads grouped admin recordings', async () => {
+  const calls = []
+  const client = api('http://localhost:3000', () => 'secret', async (url) => {
+    calls.push(url)
+    return { ok: true, json: async () => ({ groups: [] }) }
+  })
+  await client.recordings()
+  assert.equal(calls[0], 'http://localhost:3000/api/admin/recordings')
+})
+
+test('tms save uses the admin bearer token', async () => {
+  const calls = []
+  const client = api('http://localhost:3000', () => 'secret', async (url, options) => {
+    calls.push([url, options.method, options.headers.authorization, options.body])
+    return { ok: true, json: async () => ({ enabled: true, secretKeyMask: '••••-key' }) }
+  })
+  await client.getTms()
+  await client.saveTms({ enabled: true, secretId: 'AKIDexample', secretKey: '', bizType: 'live_chat', region: 'ap-guangzhou' })
+  assert.equal(calls[0][0], 'http://localhost:3000/api/admin/tms')
+  assert.equal(calls[1][0], 'http://localhost:3000/api/admin/tms')
+  assert.equal(calls[1][1], 'PUT')
+  assert.equal(calls[1][2], 'Bearer secret')
+  assert.match(calls[1][3], /live_chat/)
 })
 
 test('save sends the bearer token and surfaces the field error', async () => {

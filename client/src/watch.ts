@@ -1,14 +1,28 @@
 import { callbackProblem, displayName, viewerExternalUserId } from './funloom.js'
 import { danmakuDetailBox, danmakuDetailCopy, danmakuEntry, danmakuFlyPoint, danmakuPrice, danmakuProgress, danmakuRemain, mineCardCopy, mineStillVisible, tierChoiceCopy } from './danmakuOrder.js'
 import { diamondLabel, giftCaption } from './giftCopy.js'
+import { kkAmount } from './kkAmount.js'
 import { openRoomSocket } from './room.js'
-import { playPlatformStream } from './flvPlayer.js'
+import { createChatKey } from './chatKey.js'
+import { reportedLine } from './reportCopy.js'
 import { closedReason } from './whep.js'
+
+type PlatformPlayback = { supported?: boolean, play: () => void, stop: () => void }
+let streamPlayer: Promise<{ playPlatformStream: (video: HTMLVideoElement, url: string, options?: Record<string, unknown>) => PlatformPlayback }> | null = null
+function loadStreamPlayer() {
+  streamPlayer ??= import('./flvPlayer.js')
+  return streamPlayer
+}
 
 const gate = document.querySelector<HTMLElement>('#gate')!
 const loginError = document.querySelector<HTMLElement>('#login-error')!
-const loginButton = document.querySelector<HTMLButtonElement>('#login')!
 const logoutButton = document.querySelector<HTMLButtonElement>('#logout')!
+const loginDialog = document.querySelector<HTMLElement>('#login-dialog')!
+const loginDialogError = document.querySelector<HTMLElement>('#login-dialog-error')!
+const loginGo = document.querySelector<HTMLButtonElement>('#login-go')!
+const kickDialog = document.querySelector<HTMLElement>('#kick-dialog')!
+const kickOk = document.querySelector<HTMLButtonElement>('#kick-ok')!
+const composer = document.querySelector<HTMLElement>('.composer')!
 const studio = document.querySelector<HTMLElement>('#studio')!
 const identity = document.querySelector<HTMLElement>('#player')!
 const avatar = document.querySelector<HTMLImageElement>('#avatar')!
@@ -125,8 +139,9 @@ audienceList.addEventListener('click', (event) => event.stopPropagation())
 stage.addEventListener('click', (event) => {
   setAudienceOpen(false)
   if (!(event.target as Element).closest('#sc, #sc-sheet')) setScOpen(false)
-  if (!(event.target as Element).closest('#tier-sheet, #send')) setTierOpen(false)
-  if ((event.target as Element).closest('button, .audience-list, #sc-sheet, #tier-sheet, input, form, .dock, .room-bar')) return
+  if (!(event.target as Element).closest('#tier-sheet, #send, #change-tier')) setTierOpen(false)
+  if (!(event.target as Element).closest('#screen, #report-chip, #report-sheet')) hideReportChip()
+  if ((event.target as Element).closest('button, .audience-list, #sc-sheet, #tier-sheet, #report-sheet, input, form, .dock, .room-bar')) return
   event.preventDefault()
   const bounds = stage.getBoundingClientRect()
   const heart = document.createElement('span')
@@ -141,6 +156,16 @@ stage.addEventListener('click', (event) => {
 
 const screen = document.querySelector<HTMLElement>('#screen')!
 const screenList = document.querySelector<HTMLElement>('#screen-list')!
+const reportChip = document.querySelector<HTMLButtonElement>('#report-chip')!
+const reportSheet = document.querySelector<HTMLElement>('#report-sheet')!
+const reportTarget = document.querySelector<HTMLElement>('#report-target')!
+const reportReason = document.querySelector<HTMLTextAreaElement>('#report-reason')!
+const reportError = document.querySelector<HTMLElement>('#report-error')!
+const reportSubmit = document.querySelector<HTMLButtonElement>('#report-submit')!
+const reportToast = document.querySelector<HTMLElement>('#report-toast')!
+let reportLine: HTMLElement | null = null
+let reporting: { id: string, nickname: string, text: string } | null = null
+let reportToastTimer = 0
 const danmakuTrack = document.querySelector<HTMLElement>('#danmaku-track')!
 const danmakuDetail = document.querySelector<HTMLElement>('#danmaku-detail')!
 const danmakuDetailMeta = document.querySelector<HTMLElement>('#danmaku-detail-meta')!
@@ -364,6 +389,7 @@ function chosenDanmaku() {
 }
 
 type MineDanmaku = {
+  id: string
   tier: 'blue' | 'green' | 'yellow' | 'red'
   name: string
   text: string
@@ -396,9 +422,10 @@ function renderMine(now = Date.now()) {
   }
 }
 
-function rememberMine(danmaku: { tier: string, seconds: number, name: string, price: number }, text: string) {
+function rememberMine(danmaku: { id?: string, tier: string, seconds: number, name: string, price: number }, text: string) {
   if (danmaku.tier !== 'blue' && danmaku.tier !== 'green' && danmaku.tier !== 'yellow' && danmaku.tier !== 'red') return
   mines.unshift({
+    id: danmaku.id || '',
     tier: danmaku.tier,
     name: danmaku.name || 'SC',
     text,
@@ -410,8 +437,8 @@ function rememberMine(danmaku: { tier: string, seconds: number, name: string, pr
   renderMine()
 }
 
-function noteReply(text: string, start?: number, end?: number) {
-  const mine = mines.find((item) => item.status === 'waiting' && item.text === text)
+function noteReply(text: string, start?: number, end?: number, id = '') {
+  const mine = mines.find((item) => item.status === 'waiting' && ((id && item.id === id) || item.text === text))
   if (!mine) return
   mine.status = 'replying'
   const span = Number(end) - Number(start)
@@ -423,11 +450,17 @@ function noteReply(text: string, start?: number, end?: number) {
   renderMine()
 }
 
-function returnMine() {
+function returnMine(id = '') {
   for (const item of mines) {
-    if (item.status === 'waiting' || item.status === 'replying') item.status = 'returned'
+    if (id && item.id !== id) continue
+    if (item.status === 'waiting') item.status = 'returned'
   }
   renderMine()
+}
+
+function showBalance(amount: number, currency = 'diamonds') {
+  walletRow.hidden = false
+  balance.textContent = currency && currency !== 'diamonds' ? `${amount} ${currency}` : diamondLabel(amount)
 }
 
 function trackContentLeft(chip: HTMLElement) {
@@ -525,6 +558,36 @@ function toggleDanmaku(chip: HTMLElement) {
   paintOpenDanmaku()
 }
 
+screenList.addEventListener('click', (event) => {
+  const chip = (event.target as Element).closest('#report-chip')
+  if (chip) {
+    event.stopPropagation()
+    openReportSheet()
+    return
+  }
+  const line = (event.target as Element).closest<HTMLElement>('li')
+  if (!line || line.dataset.kind === 'gift') {
+    hideReportChip()
+    return
+  }
+  if (reportLine === line) {
+    hideReportChip()
+    return
+  }
+  hideReportChip()
+  reportLine = line
+  line.classList.add('is-reporting')
+  line.append(reportChip)
+  reportChip.hidden = false
+})
+reportChip.addEventListener('click', (event) => {
+  event.stopPropagation()
+  openReportSheet()
+})
+document.querySelector('#report-close')!.addEventListener('click', () => closeReportSheet())
+reportSheet.addEventListener('click', (event) => event.stopPropagation())
+reportSubmit.addEventListener('click', () => { submitReport().catch(() => {}) })
+
 danmakuTrack.addEventListener('click', (event) => {
   const chip = (event.target as Element).closest<HTMLElement>('.danmaku-chip')
   if (!chip || chip.classList.contains('is-waiting')) return
@@ -537,7 +600,7 @@ window.setInterval(() => {
   if (openChip) paintOpenDanmaku(now)
 }, 250)
 
-function addDanmaku(event: { nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number }, source?: HTMLElement) {
+function addDanmaku(event: { id?: string, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number }, source?: HTMLElement) {
   if (event.tier !== 'blue' && event.tier !== 'green' && event.tier !== 'yellow' && event.tier !== 'red') return
   const sentAt = Number.isFinite(event.sentAt) ? Number(event.sentAt) : Date.now()
   const stay = Number.isInteger(event.seconds) ? event.seconds : 0
@@ -553,6 +616,7 @@ function addDanmaku(event: { nickname?: string, avatarUrl?: string, text?: strin
   chip.dataset.nickname = event.nickname || '观众'
   chip.dataset.text = event.text || ''
   chip.dataset.seconds = String(Number.isInteger(event.seconds) ? event.seconds : 0)
+  if (event.id) chip.dataset.id = event.id
   const face = document.createElement('span')
   face.className = 'danmaku-face'
   if (event.avatarUrl) {
@@ -566,6 +630,7 @@ function addDanmaku(event: { nickname?: string, avatarUrl?: string, text?: strin
   chip.append(face)
   chip.setAttribute('aria-label', `${chip.dataset.nickname} ${chip.dataset.text}`.trim())
   danmakuQueue = danmakuQueue.then(async () => {
+    await setDanmakuRowOpen(true)
     const chips = [...danmakuTrack.children] as HTMLElement[]
     const boxes = chips.map((item) => ({ left: trackContentLeft(item), width: item.getBoundingClientRect().width }))
     const gap = boxes.length > 1 ? Math.max(0, boxes[1].left - boxes[0].left - boxes[0].width) : 8
@@ -593,12 +658,14 @@ function addDanmaku(event: { nickname?: string, avatarUrl?: string, text?: strin
     if (remain === 0) {
       if (openChip === chip) closeDanmaku()
       chip.remove()
+      collapseDanmakuIfEmpty()
       return
     }
     if (remain != null) {
       window.setTimeout(() => {
         if (openChip === chip) closeDanmaku()
         chip.remove()
+        collapseDanmakuIfEmpty()
       }, remain)
     }
   }).catch(() => {})
@@ -669,8 +736,101 @@ function flyDanmaku(chip: HTMLElement, source?: HTMLElement) {
   }))
 }
 
-function addScreen(event: { nickname?: string, text: string, tier?: string }) {
+function removePosted(id: string) {
+  if (!id) return
+  const selector = `[data-id="${CSS.escape(id)}"]`
+  for (const node of [...document.querySelectorAll<HTMLElement>(selector)]) {
+    if (node === openChip) closeDanmaku()
+    if (node === reportLine) hideReportChip()
+    node.remove()
+  }
+  collapseDanmakuIfEmpty()
+}
+
+function clearLiveRoom() {
+  screenList.replaceChildren()
+  hideReportChip()
+  closeReportSheet()
+  reportToast.hidden = true
+  danmakuTrack.replaceChildren()
+  danmakuTrack.style.paddingRight = ''
+  closeDanmaku()
+  collapseDanmakuIfEmpty()
+  caption.hidden = true
+  captionContext.hidden = true
+  captionContext.textContent = ''
+  captionBody.textContent = ''
+}
+
+function hideReportChip() {
+  reportLine?.classList.remove('is-reporting')
+  reportLine = null
+  reportChip.hidden = true
+  screen.after(reportChip)
+}
+
+function closeReportSheet() {
+  reportSheet.hidden = true
+  reportError.textContent = ''
+  reportReason.value = ''
+  reporting = null
+}
+
+function showReportToast() {
+  reportToast.hidden = false
+  window.clearTimeout(reportToastTimer)
+  reportToastTimer = window.setTimeout(() => { reportToast.hidden = true }, 2000)
+}
+
+function openReportSheet() {
+  if (!reportLine) return
+  if (!requireLogin()) return
+  reporting = {
+    id: reportLine.dataset.id || '',
+    nickname: reportLine.dataset.nickname || '玩家',
+    text: reportLine.dataset.text || '',
+  }
+  reportTarget.textContent = reportedLine(reporting.nickname, reporting.text)
+  reportReason.value = ''
+  reportError.textContent = ''
+  hideReportChip()
+  reportSheet.hidden = false
+  reportReason.focus()
+}
+
+async function submitReport() {
+  if (!reporting) return
+  if (!requireLogin()) return
+  const reason = reportReason.value.trim()
+  if (!reason) {
+    reportError.textContent = '请填写举报理由'
+    return
+  }
+  reportSubmit.disabled = true
+  reportError.textContent = ''
+  try {
+    const response = await fetch('/api/reports', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-chat-token': player?.chatToken || '' },
+      body: JSON.stringify({ messageId: reporting.id, reason }),
+    })
+    const body = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(body.error || '举报提交失败')
+    closeReportSheet()
+    showReportToast()
+  } catch (reason) {
+    reportError.textContent = reason instanceof Error ? reason.message : '举报提交失败'
+  } finally {
+    reportSubmit.disabled = false
+  }
+}
+
+function addScreen(event: { id?: string, nickname?: string, text: string, tier?: string, kind?: string }) {
   const item = document.createElement('li')
+  if (event.id) item.dataset.id = event.id
+  item.dataset.kind = event.kind === 'gift' ? 'gift' : 'chat'
+  item.dataset.nickname = event.nickname || '玩家'
+  item.dataset.text = event.text
   if (event.tier === 'blue' || event.tier === 'green' || event.tier === 'yellow' || event.tier === 'red') item.dataset.tier = event.tier
   const who = document.createElement('strong')
   who.textContent = event.nickname || '玩家'
@@ -679,27 +839,58 @@ function addScreen(event: { nickname?: string, text: string, tier?: string }) {
   item.append(who, text)
   const stuck = screen.scrollHeight - screen.scrollTop - screen.clientHeight < 28
   screenList.append(item)
-  while (screenList.children.length > 50) screenList.firstElementChild?.remove()
+  while (screenList.children.length > 50) {
+    if (screenList.firstElementChild === reportLine) hideReportChip()
+    screenList.firstElementChild?.remove()
+  }
   if (stuck) screen.scrollTop = screen.scrollHeight
   return item
 }
 
-function play(playbackUrl: string) {
-  stopPlayback?.()
-  stopPlayback = null
-  const playback = playPlatformStream(video, playbackUrl, {
-    onPlaying() {
-      if (live) status.textContent = ''
-    },
-  })
-  if (!playback.supported) {
-    status.textContent = '当前浏览器不能播放平台转发的直播流'
+function openSound() {
+  video.muted = false
+  const playing = video.play()
+  if (!playing || typeof playing.then !== 'function') {
     unmute.hidden = true
     return
   }
+  playing.then(() => {
+    unmute.hidden = true
+  }).catch((reason: { name?: string }) => {
+    if (reason?.name !== 'NotAllowedError') return
+    video.muted = true
+    unmute.hidden = false
+    video.play().catch(() => {})
+  })
+}
+
+function play(playbackUrl: string) {
+  stopPlayback?.()
+  let active = true
+  stopPlayback = () => { active = false }
   status.textContent = '正在等待画面'
-  unmute.hidden = false
-  stopPlayback = () => playback.stop()
+  unmute.hidden = true
+  void loadStreamPlayer().then(({ playPlatformStream }) => {
+    if (!active || playingUrl !== playbackUrl) return
+    const playback = playPlatformStream(video, playbackUrl, {
+      onPlaying() {
+        if (live) status.textContent = ''
+        openSound()
+      },
+    })
+    if (!playback.supported) {
+      status.textContent = '当前浏览器不能播放平台转发的直播流'
+      unmute.hidden = true
+      return
+    }
+    openSound()
+    const cancel = stopPlayback
+    stopPlayback = () => {
+      active = false
+      playback.stop()
+      cancel?.()
+    }
+  })
 }
 
 function formatDuration(seconds = 0) {
@@ -735,25 +926,64 @@ function replayLength(seconds = 0) {
   return formatDuration(seconds).replace(/^00:/, '')
 }
 
-function replayClock(seconds = 0) {
-  return formatDuration(Number.isFinite(seconds) ? seconds : 0).replace(/^00:/, '')
+type ReplayFrame = HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void }
+type ReplayVideo = HTMLVideoElement & {
+  webkitEnterFullscreen?: () => void
+  webkitDisplayingFullscreen?: boolean
+}
+
+function replayFullscreenNode() {
+  const doc = document as Document & { webkitFullscreenElement?: Element | null }
+  return document.fullscreenElement || doc.webkitFullscreenElement || null
+}
+
+function enterVideoFullscreen(video: HTMLVideoElement) {
+  const media = video as ReplayVideo
+  if (typeof media.webkitEnterFullscreen !== 'function') return 'none' as const
+  try {
+    media.webkitEnterFullscreen()
+    return 'video' as const
+  } catch {
+    return 'none' as const
+  }
+}
+
+function isPhoneReplay() {
+  return /iPhone|iPod/.test(navigator.userAgent) || (!document.fullscreenEnabled && typeof (document.createElement('video') as ReplayVideo).webkitEnterFullscreen === 'function')
+}
+
+function enterReplayFullscreen(frame: HTMLElement, video: HTMLVideoElement) {
+  if (replayFullscreenNode() === frame) return Promise.resolve('element' as const)
+  if ((video as ReplayVideo).webkitDisplayingFullscreen) return Promise.resolve('video' as const)
+  if (isPhoneReplay()) return Promise.resolve(enterVideoFullscreen(video))
+  const stage = frame as ReplayFrame
+  const request = document.fullscreenEnabled ? (stage.requestFullscreen || stage.webkitRequestFullscreen) : undefined
+  if (typeof request !== 'function') return Promise.resolve(enterVideoFullscreen(video))
+  try {
+    const result = request.call(stage)
+    if (result && typeof result.then === 'function') {
+      return result.then(() => 'element' as const).catch(() => enterVideoFullscreen(video))
+    }
+    return Promise.resolve('element' as const)
+  } catch {
+    return Promise.resolve(enterVideoFullscreen(video))
+  }
 }
 
 const hostName = document.querySelector<HTMLElement>('#host-name')!
 const boot = document.querySelector<HTMLElement>('#boot')!
 const bootText = boot.querySelector('p')!
-const previewLiveButton = document.querySelector<HTMLButtonElement>('#preview-live')!
-let previewLive = false
+let roomStatus = ''
+let lobbyReplayKey = ''
 
-function showLobby(body: { status?: string, aspectRatio?: string, hostName?: string, nextStart?: string | null, replayUrl?: string | null, replays?: { url: string, startedAt?: string, title?: string, seconds?: number }[], records?: { startedAt: string, endedAt: string, seconds: number, viewers?: number, chats?: number }[] }) {
+function showLobby(body: { status?: string, aspectRatio?: string, hostName?: string, nextStart?: string | null, replayUrl?: string | null, replays?: { url: string, startedAt?: string, title?: string, seconds?: number, kind?: string }[], records?: { startedAt: string, endedAt: string, seconds: number, viewers?: number, chats?: number }[] }) {
   const label = body.hostName || '主播'
   hostName.textContent = label
   const aspect = body.aspectRatio === '16:9' ? '16:9' : '9:16'
   stage.dataset.aspect = aspect
   boot.hidden = true
   const onAir = body.status === 'live' || body.status === 'starting'
-  if (onAir) previewLive = false
-  const resting = !onAir && !previewLive
+  const resting = !onAir
   lobby.hidden = !resting
   studio.hidden = resting
   document.body.classList.toggle('is-resting', resting)
@@ -766,12 +996,20 @@ function showLobby(body: { status?: string, aspectRatio?: string, hostName?: str
   recordLine.textContent = latest ? `${label} · 本场已结束` : '还没有直播记录'
   records.replaceChildren()
   recordsEmpty.hidden = true
+  const nextReplayKey = JSON.stringify({
+    resting,
+    aspect,
+    replayUrl: body.replayUrl || '',
+    replays: (body.replays || []).map((item) => item.url),
+  })
+  if (resting && nextReplayKey === lobbyReplayKey && replayList.childElementCount > 0) return
+  lobbyReplayKey = nextReplayKey
   for (const stop of stopReplays) stop()
   stopReplays = []
   replayList.replaceChildren()
   const clips = [
     ...(body.replayUrl ? [{ url: body.replayUrl, startedAt: '', title: '', seconds: 0, kind: 'file' }] : []),
-    ...((body.replays || []).map((item) => ({ url: item.url, startedAt: item.startedAt || '', title: item.title || '', seconds: item.seconds || 0, kind: 'flv' }))),
+    ...((body.replays || []).map((item) => ({ url: item.url, startedAt: item.startedAt || '', title: item.title || '', seconds: item.seconds || 0, kind: item.kind || 'flv' }))),
   ]
   replay.hidden = false
   replayEmpty.hidden = clips.length > 0
@@ -786,31 +1024,14 @@ function showLobby(body: { status?: string, aspectRatio?: string, hostName?: str
     video.controls = false
     video.muted = true
     video.playsInline = true
+    video.disableRemotePlayback = true
     video.preload = 'metadata'
     const playButton = document.createElement('button')
     playButton.type = 'button'
     playButton.className = 'replay-play'
     playButton.setAttribute('aria-label', '播放')
     playButton.textContent = '▶'
-    const controls = document.createElement('div')
-    controls.className = 'replay-controls'
-    controls.hidden = true
-    const progress = document.createElement('input')
-    progress.type = 'range'
-    progress.min = '0'
-    progress.max = String(clip.seconds || 0)
-    progress.step = '0.1'
-    progress.value = '0'
-    progress.setAttribute('aria-label', '播放进度')
-    const clock = document.createElement('span')
-    clock.textContent = replayClock(0)
-    const fullscreen = document.createElement('button')
-    fullscreen.type = 'button'
-    fullscreen.className = 'replay-full'
-    fullscreen.setAttribute('aria-label', '全屏')
-    fullscreen.textContent = '全屏'
-    controls.append(progress, clock, fullscreen)
-    frame.append(video, playButton, controls)
+    frame.append(video, playButton)
     const caption = document.createElement('p')
     const title = document.createElement('span')
     title.textContent = clip.title || replayDate(clip.startedAt)
@@ -823,78 +1044,119 @@ function showLobby(body: { status?: string, aspectRatio?: string, hostName?: str
     block.append(frame, caption)
     replayList.append(block)
     let opened = false
-    let scrubbing = false
-    const mediaDuration = () => {
-      if (Number.isFinite(video.duration) && video.duration > 0) return video.duration
-      return clip.seconds || 0
-    }
-    const syncProgress = () => {
-      const total = mediaDuration()
-      if (total > 0) progress.max = String(total)
-      if (!scrubbing) progress.value = String(video.currentTime || 0)
-      const shown = scrubbing ? Number(progress.value) : video.currentTime
-      clock.textContent = `${replayClock(shown)} / ${replayClock(total)}`
-    }
     const showPlay = () => { playButton.hidden = false }
     const hidePlay = () => { if (opened) playButton.hidden = true }
-    const hideControls = () => {
-      if (scrubbing) return
-      controls.hidden = true
-      if (document.fullscreenElement === frame) document.exitFullscreen?.()
+    let stageFullscreen = false
+    let pendingFullscreen = false
+    let replayActive = false
+    const replayIsFullscreen = () => replayFullscreenNode() === frame || Boolean((video as ReplayVideo).webkitDisplayingFullscreen)
+    const cssReplayFullscreen = () => frame.classList.contains('is-replay-fullscreen')
+    const enterCssReplayFullscreen = () => {
+      frame.classList.add('is-replay-fullscreen')
+      document.body.classList.add('replay-fullscreen-open')
+      pendingFullscreen = false
+      stageFullscreen = true
     }
+    const leaveCssReplayFullscreen = () => {
+      if (!cssReplayFullscreen()) return false
+      frame.classList.remove('is-replay-fullscreen')
+      document.body.classList.remove('replay-fullscreen-open')
+      return true
+    }
+    const leaveReplayFullscreen = () => {
+      pendingFullscreen = false
+      leaveCssReplayFullscreen()
+      if (!stageFullscreen && !replayActive) return
+      stageFullscreen = false
+      replayActive = false
+      if (!video.paused) video.pause()
+    }
+    const onReplayFullscreen = () => {
+      if (replayIsFullscreen()) {
+        pendingFullscreen = false
+        stageFullscreen = true
+        return
+      }
+      if (cssReplayFullscreen() || pendingFullscreen || !stageFullscreen) return
+      leaveReplayFullscreen()
+    }
+    const startReplayFullscreen = () => {
+      pendingFullscreen = true
+      void enterReplayFullscreen(frame, video).then((mode) => {
+        if (mode === 'element' && replayIsFullscreen()) {
+          pendingFullscreen = false
+          stageFullscreen = true
+          return
+        }
+        if (mode === 'video') {
+          window.setTimeout(() => {
+            if (!replayActive || replayIsFullscreen() || cssReplayFullscreen()) return
+            enterCssReplayFullscreen()
+          }, 280)
+          return
+        }
+        if (replayActive) enterCssReplayFullscreen()
+      })
+    }
+    document.addEventListener('fullscreenchange', onReplayFullscreen)
+    document.addEventListener('webkitfullscreenchange', onReplayFullscreen)
+    video.addEventListener('webkitbeginfullscreen', onReplayFullscreen)
+    video.addEventListener('webkitendfullscreen', onReplayFullscreen)
+    stopReplays.push(() => {
+      document.removeEventListener('fullscreenchange', onReplayFullscreen)
+      document.removeEventListener('webkitfullscreenchange', onReplayFullscreen)
+      leaveCssReplayFullscreen()
+    })
     const begin = () => {
       opened = true
-      controls.hidden = false
       video.muted = false
-      syncProgress()
     }
-    video.addEventListener('play', () => { hidePlay(); controls.hidden = false })
-    video.addEventListener('pause', () => { showPlay(); hideControls() })
-    video.addEventListener('ended', () => { opened = false; showPlay(); hideControls(); syncProgress() })
-    video.addEventListener('timeupdate', syncProgress)
-    video.addEventListener('durationchange', syncProgress)
-    video.addEventListener('click', () => { if (!video.paused) video.pause() })
-    progress.addEventListener('pointerdown', () => { scrubbing = true })
-    progress.addEventListener('pointerup', () => { scrubbing = false })
-    progress.addEventListener('pointercancel', () => { scrubbing = false })
-    progress.addEventListener('input', () => {
-      video.currentTime = Number(progress.value)
-      syncProgress()
+    video.addEventListener('play', hidePlay)
+    video.addEventListener('pause', showPlay)
+    video.addEventListener('ended', () => { opened = false; showPlay() })
+    video.addEventListener('click', () => {
+      if (cssReplayFullscreen()) leaveReplayFullscreen()
+      else if (!video.paused) video.pause()
     })
-    fullscreen.addEventListener('click', (event) => {
-      event.stopPropagation()
-      const active = document.fullscreenElement
-      if (active === frame) document.exitFullscreen?.()
-      else frame.requestFullscreen?.()
-    })
-    if (clip.kind === 'flv') {
-      const playback = playPlatformStream(video, clip.url, { autoplay: false, isLive: false })
-      stopReplays.push(() => playback.stop())
-      playButton.addEventListener('click', (event) => {
-        event.stopPropagation()
-        begin()
-        playback.play()
-      })
-    } else {
+    if (clip.kind === 'file') {
+      video.preload = 'metadata'
       video.src = clip.url
-      video.pause()
       playButton.addEventListener('click', (event) => {
         event.stopPropagation()
         begin()
-        video.play().catch(() => {})
+        replayActive = true
+        for (const other of replayList.querySelectorAll('video')) {
+          if (other !== video) other.pause()
+        }
+        startReplayFullscreen()
+        video.play().then(() => { if (!replayActive) video.pause() }).catch(() => {})
+      })
+    } else if (clip.kind === 'flv') {
+      let playback: PlatformPlayback | null = null
+      let pending = false
+      const builtFor = lobbyRequest
+      const arm = () => {
+        if (playback || pending) return Promise.resolve(playback)
+        pending = true
+        return loadStreamPlayer().then(({ playPlatformStream }) => {
+          if (builtFor !== lobbyRequest) return null
+          playback = playPlatformStream(video, clip.url, { autoplay: false, isLive: false })
+          stopReplays.push(() => playback?.stop())
+          return playback
+        })
+      }
+      void arm()
+      playButton.addEventListener('click', (event) => {
+        event.stopPropagation()
+        begin()
+        replayActive = true
+        if (playback) playback.play()
+        else void arm().then((player) => { if (replayActive) player?.play() })
+        startReplayFullscreen()
       })
     }
   }
 }
-
-previewLiveButton.addEventListener('click', () => {
-  previewLive = true
-  for (const stop of stopReplays) stop()
-  stopReplays = []
-  lobby.hidden = true
-  studio.hidden = false
-  document.body.classList.remove('is-resting')
-})
 
 let lobbyRequest = 0
 function refreshLobby() {
@@ -916,14 +1178,17 @@ unmute.addEventListener('click', () => {
   video.play().catch(() => {})
 })
 
-function showCaption(event: { say?: string, hostName?: string, replyTo?: { nickname?: string, text?: string } | null, start?: number, end?: number }) {
+function showCaption(event: { say?: string, hostName?: string, replyTo?: { id?: string, nickname?: string, text?: string } | null, start?: number, end?: number }) {
   const say = event.say || ''
   if (!say) {
     caption.hidden = true
+    captionContext.hidden = true
+    captionContext.textContent = ''
+    captionBody.textContent = ''
     return
   }
   const reply = event.replyTo?.text ? event.replyTo : null
-  if (reply?.text) noteReply(reply.text, event.start, event.end)
+  if (reply?.text) noteReply(reply.text, event.start, event.end, reply.id || '')
   captionContext.hidden = !reply
   captionContext.textContent = reply ? `正在回复 · ${reply.nickname || '观众'}: ${reply.text}` : ''
   captionHost.textContent = `${event.hostName || hostName.textContent || '主播'}:`
@@ -931,45 +1196,55 @@ function showCaption(event: { say?: string, hostName?: string, replyTo?: { nickn
   caption.hidden = false
 }
 
-function onRoomEvent(event: { type: string, say?: string, hostName?: string, replyTo?: { nickname?: string, text?: string } | null, start?: number, end?: number, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, error?: string, reason?: string, status?: string, playbackUrl?: string, count?: number, viewers?: { nickname?: string, avatarUrl?: string }[], name?: string, emoji?: string, balance?: number, currency?: string }) {
+function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?: string, replyTo?: { id?: string, nickname?: string, text?: string } | null, start?: number, end?: number, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, error?: string, reason?: string, status?: string, playbackUrl?: string, count?: number, viewers?: { nickname?: string, avatarUrl?: string }[], name?: string, emoji?: string, balance?: number, currency?: string }) {
   if (event.type === 'audience') showAudience(event)
   if (event.type === 'speech') showCaption(event)
   if (event.type === 'chat') {
-    const line = addScreen({ nickname: event.nickname, avatarUrl: event.avatarUrl, text: event.text || '', tier: event.tier })
+    const line = addScreen({ id: event.id, nickname: event.nickname, avatarUrl: event.avatarUrl, text: event.text || '', tier: event.tier })
     addDanmaku(event, line)
   }
+  if ((event.type === 'chat.removed' || event.type === 'danmaku.removed') && event.id) removePosted(event.id)
   if (event.type === 'danmaku') addDanmaku(event)
   if (event.type === 'gift') {
-    addScreen({ nickname: event.nickname, avatarUrl: event.avatarUrl, text: giftCaption(event.name || '') })
+    addScreen({ nickname: event.nickname, avatarUrl: event.avatarUrl, text: giftCaption(event.name || ''), kind: 'gift' })
     if (event.emoji) floatGift(event.emoji)
   }
   if (event.type === 'danmaku.paid') {
     if (outgoing) {
       rememberMine({
+        id: event.id || '',
         tier: event.tier || outgoing.danmaku.tier,
         seconds: Number.isInteger(event.seconds) ? event.seconds : outgoing.danmaku.seconds,
         name: event.name || outgoing.danmaku.name,
-        price: Number.isInteger(event.price) ? event.price : outgoing.danmaku.price,
+        price: kkAmount(event.price) ?? outgoing.danmaku.price,
       }, outgoing.text)
       outgoing = null
-      tierChosen = false
       chat.reset()
     }
     sending = false
-    if (typeof event.balance === 'number') {
-      walletRow.hidden = false
-      balance.textContent = event.currency && event.currency !== 'diamonds' ? `${event.balance} ${event.currency}` : diamondLabel(event.balance)
-    }
+    if (typeof event.balance === 'number') showBalance(event.balance, event.currency)
     syncSendLabel()
+  }
+  if (event.type === 'danmaku.returned') {
+    returnMine(event.id || '')
+    if (event.id) removePosted(event.id)
+    if (typeof event.balance === 'number') showBalance(event.balance, event.currency)
+  }
+  if (event.type === 'session.replaced') {
+    openKickDialog()
+    return
   }
   if (event.type === 'error') {
     sending = false
     outgoing = null
+    if (typeof event.balance === 'number') showBalance(event.balance)
     syncSendLabel()
     if (event.error === '请先完成登录' && player) {
+      if (!kickDialog.hidden) return
       showGuest()
       loginError.textContent = '登录已失效，请重新登录'
       error.textContent = ''
+      openLoginDialog()
     } else {
       error.textContent = event.error || ''
     }
@@ -987,6 +1262,10 @@ function onRoomEvent(event: { type: string, say?: string, hostName?: string, rep
     skipChargeConfirm = false
   }
   if (event.type === 'live.state') {
+    const onAir = event.status === 'live' || event.status === 'starting'
+    const wasOnAir = roomStatus === 'live' || roomStatus === 'starting'
+    if (onAir && !wasOnAir) clearLiveRoom()
+    roomStatus = event.status || ''
     live = event.status === 'live' && Boolean(event.playbackUrl)
     if (live && event.playbackUrl && playingUrl !== event.playbackUrl) {
       playingUrl = event.playbackUrl
@@ -1028,11 +1307,12 @@ function showGuest() {
   sessionStorage.removeItem(playerKey)
   player = null
   identity.hidden = true
-  loginButton.hidden = false
-  loginButton.disabled = false
   logoutButton.hidden = true
   gate.hidden = false
   walletRow.hidden = true
+  closeKickDialog()
+  tierChosen = false
+  selectedTierId = ''
   updateComposer()
   connect()
 }
@@ -1040,7 +1320,7 @@ function showGuest() {
 function showPlayer(next: { id: string, nickname: string, avatarUrl: string, chatToken: string }) {
   player = next
   gate.hidden = true
-  loginButton.hidden = true
+  closeLoginDialog()
   logoutButton.hidden = false
   loginError.textContent = ''
   identity.hidden = false
@@ -1108,13 +1388,45 @@ async function finishCallback() {
   return true
 }
 
-loginButton.addEventListener('click', async () => {
-  loginButton.disabled = true
+function signedIn() {
+  return Boolean(player?.chatToken)
+}
+
+function openKickDialog() {
+  closeLoginDialog()
+  kickDialog.hidden = false
+}
+
+function closeKickDialog() {
+  kickDialog.hidden = true
+}
+
+function openLoginDialog() {
+  loginDialog.hidden = false
+  loginDialogError.textContent = ''
+  loginGo.disabled = false
+}
+
+function closeLoginDialog() {
+  loginDialog.hidden = true
+  loginDialogError.textContent = ''
+}
+
+function requireLogin() {
+  if (signedIn()) return true
+  openLoginDialog()
+  return false
+}
+
+async function startLogin() {
+  loginGo.disabled = true
+  loginDialogError.textContent = ''
   loginError.textContent = ''
   try {
     const config = await loginConfig()
     if (!config.configured) {
-      loginError.textContent = '请先在管理后台填写 Funloom 登录参数'
+      loginDialogError.textContent = '请先在管理后台填写 Funloom 登录参数'
+      loginGo.disabled = false
       return
     }
     const externalUserId = viewerExternalUserId(sessionStorage.getItem(externalKey) || '')
@@ -1134,9 +1446,24 @@ loginButton.addEventListener('click', async () => {
       externalUserId,
     })
   } catch (reason) {
-    loginError.textContent = reason instanceof Error ? reason.message : 'Funloom 登录失败，请重试'
-    loginButton.disabled = false
+    const message = reason instanceof Error ? reason.message : 'Funloom 登录失败，请重试'
+    loginDialogError.textContent = message
+    loginError.textContent = message
+    loginGo.disabled = false
   }
+}
+
+document.querySelector('#login-cancel')!.addEventListener('click', () => closeLoginDialog())
+loginGo.addEventListener('click', () => { void startLogin() })
+loginDialog.addEventListener('click', (event) => event.stopPropagation())
+kickOk.addEventListener('click', () => {
+  closeKickDialog()
+  showGuest()
+})
+kickDialog.addEventListener('click', (event) => event.stopPropagation())
+composer.addEventListener('click', (event) => {
+  if (requireLogin()) return
+  event.preventDefault()
 })
 
 logoutButton.addEventListener('click', () => {
@@ -1153,19 +1480,46 @@ window.setInterval(() => {
   if (!scSheet.hidden && (mines.length !== before || mines.some((item) => item.status === 'waiting'))) renderMine(now)
 }, 1000)
 const danmakuRow = document.querySelector<HTMLElement>('.danmaku-row')!
-let danmakuRowOpen = true
+const danmakuBar = danmakuRow.querySelector<HTMLElement>('.danmaku-bar')!
+let danmakuRowOpen = false
+let danmakuRowWait = Promise.resolve()
+function waitForDanmakuRow() {
+  return new Promise<void>((resolve) => {
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      danmakuBar.removeEventListener('transitionend', onEnd)
+      resolve()
+    }
+    const onEnd = (event: TransitionEvent) => {
+      if (event.target !== danmakuBar) return
+      if (event.propertyName === 'max-width' || event.propertyName === 'opacity') finish()
+    }
+    danmakuBar.addEventListener('transitionend', onEnd)
+    window.setTimeout(finish, 320)
+  })
+}
 function setDanmakuRowOpen(open: boolean) {
+  if (danmakuRowOpen === open) return danmakuRowWait
   danmakuRowOpen = open
-  danmakuTrack.hidden = !open
   danmakuRow.classList.toggle('is-collapsed', !open)
   danmakuSc.textContent = open ? 'SC>' : '<SC'
   danmakuSc.setAttribute('aria-expanded', String(open))
   danmakuSc.setAttribute('aria-label', open ? '收起弹幕' : '展开弹幕')
   if (!open) closeDanmaku()
+  danmakuRowWait = waitForDanmakuRow()
+  return danmakuRowWait
+}
+function collapseDanmakuIfEmpty() {
+  if (!danmakuTrack.children.length) void setDanmakuRowOpen(false)
 }
 danmakuSc.addEventListener('click', () => setDanmakuRowOpen(!danmakuRowOpen))
 input.addEventListener('input', syncSendLabel)
-scButton.addEventListener('click', () => setScOpen(scSheet.hidden))
+scButton.addEventListener('click', () => {
+  if (!requireLogin()) return
+  setScOpen(scSheet.hidden)
+})
 document.querySelector('#sc-close')!.addEventListener('click', () => setScOpen(false))
 scSheet.addEventListener('click', (event) => event.stopPropagation())
 
@@ -1196,14 +1550,22 @@ function postChat(text: string) {
   sending = true
   outgoing = { text, danmaku }
   syncSendLabel()
-  const delivery = socket.send(JSON.stringify({
-    type: 'chat',
-    text,
-    itemId: selectedTierId,
-    idempotencyKey: crypto.randomUUID(),
-  }))
-  queuedSend = delivery === 'queued'
-  error.textContent = queuedSend ? '连接已断开，正在重连' : ''
+  try {
+    const delivery = socket.send(JSON.stringify({
+      type: 'chat',
+      text,
+      itemId: selectedTierId,
+      idempotencyKey: createChatKey(),
+    }))
+    queuedSend = delivery === 'queued'
+    error.textContent = queuedSend ? '连接已断开，正在重连' : ''
+  } catch {
+    sending = false
+    outgoing = null
+    queuedSend = false
+    syncSendLabel()
+    error.textContent = '弹幕发送失败，请重试'
+  }
 }
 
 function openChargeConfirm() {
@@ -1218,6 +1580,7 @@ function openChargeConfirm() {
 
 chat.addEventListener('submit', (event) => {
   event.preventDefault()
+  if (!requireLogin()) return
   const text = String(new FormData(chat).get('text') || '').trim()
   if (!tierChosen) {
     setTierOpen(true)
@@ -1277,7 +1640,8 @@ async function finishRecharge() {
   }
 }
 
-await loadTiers()
+refreshLobby()?.catch(() => {})
+const tiersReady = loadTiers()
 const returning = await finishCallback().catch((reason) => {
   loginError.textContent = reason instanceof Error ? reason.message : 'Funloom 登录失败，请重试'
   return true
@@ -1289,4 +1653,4 @@ if (!returning) {
 }
 if (!socket) connect()
 updateComposer()
-refreshLobby()?.catch(() => {})
+await tiersReady

@@ -9,29 +9,118 @@ function fail(status, message) {
   return Object.assign(new Error(message), { status })
 }
 
-export function createGuhwooGateway({ fetch, connectSocket, apiBase = 'https://api.guhwoo.com' }) {
+function sessionGender(value) {
+  if (value === '男' || value === 'male') return 'male'
+  if (value === '女' || value === 'female') return 'female'
+  return ''
+}
+
+function transientNetworkError(error) {
+  const code = String(error?.cause?.code || error?.code || '')
+  return error?.message === 'fetch failed' || ['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'].includes(code)
+}
+
+function networkFailure(url, apiBase) {
+  if (String(url).startsWith(apiBase)) return fail(502, '连接 Guhwoo 失败，请重试')
+  return fail(502, '形象图片下载失败，请重试')
+}
+
+export function createGuhwooGateway({ fetch, connectSocket, apiBase = 'https://api.guhwoo.com', wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), timeoutMs = 45000, waitForCapacityMs = 60000 }) {
+  async function timedFetch(url, options = {}) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), timeoutMs)
+      try {
+        return await fetch(url, { ...options, signal: controller.signal })
+      } catch (error) {
+        if (error?.name === 'AbortError') throw fail(504, 'Guhwoo 请求超时')
+        if (!transientNetworkError(error)) throw error
+        if (attempt === 2) throw networkFailure(url, apiBase)
+        await wait(1000 * (attempt + 1))
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    throw networkFailure(url, apiBase)
+  }
+
+  function retryDelay(error, attempt) {
+    if (Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0) return error.retryAfterMs
+    return 1000 * (attempt + 1)
+  }
+
   async function request(apiKey, method, pathname, body) {
-    const response = await fetch(apiBase + pathname, {
+    const response = await timedFetch(apiBase + pathname, {
       method,
       headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
     })
     const payload = await response.json().catch(() => ({}))
-    if (!response.ok) throw fail(response.status, payload.error?.message || response.statusText)
+    if (!response.ok) {
+      const error = fail(response.status, payload.error?.message || response.statusText)
+      const retryAfter = Number(response.headers?.get?.('retry-after'))
+      if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfterMs = retryAfter * 1000
+      throw error
+    }
     return payload
   }
 
+  async function requestRetry(apiKey, method, pathname, body) {
+    let waited = 0
+    let lastError
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await request(apiKey, method, pathname, body)
+      } catch (error) {
+        lastError = error
+        if (error.status !== 503) throw error
+        const delay = retryDelay(error, attempt)
+        if (waited + delay > waitForCapacityMs) throw error
+        waited += delay
+        await wait(delay)
+      }
+    }
+    throw lastError
+  }
+
+  function inlineImage(image) {
+    const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(String(image || ''))
+    if (!match) return null
+    return { type: match[1], body: Buffer.from(match[2].replace(/\s/g, ''), 'base64') }
+  }
+
   async function uploadImage(apiKey, image) {
-    if (!String(image || '').startsWith('https://')) return image
-    const downloaded = await fetch(image)
-    if (!downloaded.ok) throw fail(400, '形象图片下载失败')
-    const type = String(downloaded.headers.get('content-type') || 'image/jpeg').split(';')[0]
-    const uploaded = await fetch(`${apiBase}/v1/live/assets`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${apiKey}`, 'content-type': type },
-      body: Buffer.from(await downloaded.arrayBuffer()),
-    })
-    const payload = await uploaded.json().catch(() => ({}))
+    const inline = inlineImage(image)
+    let type = ''
+    let body = null
+    if (inline) {
+      type = inline.type
+      body = inline.body
+    } else if (String(image || '').startsWith('https://')) {
+      const downloaded = await timedFetch(image)
+      if (!downloaded.ok) throw fail(400, '形象图片下载失败')
+      type = String(downloaded.headers.get('content-type') || 'image/jpeg').split(';')[0]
+      body = Buffer.from(await downloaded.arrayBuffer())
+    } else {
+      return image
+    }
+    let uploaded
+    let payload = {}
+    let waited = 0
+    for (let attempt = 0; ; attempt += 1) {
+      uploaded = await timedFetch(`${apiBase}/v1/live/assets`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${apiKey}`, 'content-type': type },
+        body,
+      })
+      payload = await uploaded.json().catch(() => ({}))
+      if (uploaded.ok || uploaded.status !== 503) break
+      const retryAfter = Number(uploaded.headers?.get?.('retry-after'))
+      const delay = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1000 * (attempt + 1)
+      if (waited + delay > waitForCapacityMs) break
+      waited += delay
+      await wait(delay)
+    }
     if (!uploaded.ok) throw fail(uploaded.status, payload.error?.message || '形象图片上传失败')
     const assetId = payload.asset_id || payload.id || payload.data?.asset_id
     if (!assetId) throw fail(502, 'Guhwoo 没有返回形象编号')
@@ -42,25 +131,38 @@ export function createGuhwooGateway({ fetch, connectSocket, apiBase = 'https://a
     voices(apiKey) {
       return request(apiKey, 'GET', '/v1/live/voices').then(normalizeVoices)
     },
+    async closeSession(apiKey, sessionId) {
+      if (!apiKey || !sessionId) return false
+      try {
+        await request(apiKey, 'DELETE', `/v1/live/sessions/${sessionId}`)
+        return true
+      } catch (error) {
+        return error.status === 404 || error.status === 410
+      }
+    },
     async openSession(config) {
+      const progress = (text) => config.onProgress?.(text)
       const clientVoice = config.voiceSource === 'client'
+      progress('正在上传形象')
       const image = await uploadImage(config.apiKey, config.image)
       const images = {}
       if (!clientVoice) {
+        if ((config.scenes || []).length) progress('正在上传差分形象')
         for (const scene of config.scenes || []) {
           images[scene.id] = { image: await uploadImage(config.apiKey, scene.image), description: scene.description }
         }
       }
+      const gender = sessionGender(config.gender)
       const body = {
         model: 'guhwoo-live',
         character: {
           image,
           description: config.description,
           voice: config.voice,
+          ...(gender ? { gender } : {}),
           ...(config.persona ? { persona: config.persona } : {}),
         },
         brain: clientVoice ? 'none' : (config.brain || 'hosted'),
-        language: config.language || 'zh',
         aspect_ratio: config.aspectRatio,
       }
       if (!clientVoice) {
@@ -72,8 +174,10 @@ export function createGuhwooGateway({ fetch, connectSocket, apiBase = 'https://a
       }
       if (config.maxDurationSeconds) body.max_duration_seconds = config.maxDurationSeconds
       if (config.idleTimeoutSeconds) body.idle_timeout_seconds = config.idleTimeoutSeconds
-      const created = await request(config.apiKey, 'POST', '/v1/live/sessions', body)
+      progress('正在创建会话')
+      const created = await requestRetry(config.apiKey, 'POST', '/v1/live/sessions', body)
       const sessionId = created.session_id
+      progress('已创建会话，等待开播')
       const socket = connectSocket(created.control_url)
       const listeners = new Set()
       let settled = false
@@ -87,6 +191,7 @@ export function createGuhwooGateway({ fetch, connectSocket, apiBase = 'https://a
       }, 30_000)
       socket.onMessage((raw) => {
         const event = JSON.parse(raw)
+        config.onEvent?.(event)
         if (event.type === 'session.ready' && !settled) {
           settled = true
           clearTimeout(timer)

@@ -1,18 +1,8 @@
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { timingSafeEqual } from 'node:crypto'
-import { formatNextStart, isInsideSchedule, nextBroadcastStart } from './broadcastSchedule.js'
+import { activeOverride, currentPlan, formatNextStart, isInsideSchedule, nextBroadcastStart, overrideConflicts, parseDateTime } from './broadcastSchedule.js'
 import { isAllowedOrigin } from './origins.js'
-
-function authorized(req, adminToken) {
-  const header = req.headers.authorization || ''
-  const token = header.startsWith('Bearer ') ? header.slice(7) : ''
-  if (!adminToken || !token) return false
-  const left = Buffer.from(token)
-  const right = Buffer.from(adminToken)
-  return left.length === right.length && timingSafeEqual(left, right)
-}
 
 function send(res, status, body) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
@@ -45,6 +35,48 @@ function readBody(req) {
   })
 }
 
+function readRaw(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limit) {
+        reject(Object.assign(new Error('视频需小于 200MB'), { status: 400 }))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+}
+
+function libraryRoles(store) {
+  return (store.listRoles().roles || []).map((role) => ({ id: role.id, name: role.name || role.hostName || '未命名' }))
+}
+
+function presentAdminRole(detail) {
+  const faces = (detail.faces || []).map((face) => ({
+    ...face,
+    image: typeof face.image === 'string' && face.image.startsWith('data:image/')
+      ? `/api/admin/roles/${detail.id}/faces/${face.id}`
+      : (face.image || ''),
+  }))
+  const opening = faces.find((face) => face.opening === true) || faces[0]
+  const image = typeof detail.image === 'string' && detail.image.startsWith('data:image/') && opening?.id
+    ? `/api/admin/roles/${detail.id}/faces/${opening.id}`
+    : (detail.image || '')
+  return { ...detail, image, faces }
+}
+
+function decodeFaceImage(value) {
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/]+=*)$/i.exec(value)
+  if (!match) return null
+  return { type: match[1], bytes: Buffer.from(match[2], 'base64') }
+}
+
 const contentTypes = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -52,11 +84,6 @@ const contentTypes = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.webp': 'image/webp',
-}
-
-function needsAdmin(method, pathname) {
-  if (pathname.startsWith('/api/admin/')) return true
-  return pathname === '/api/live/control' || (pathname === '/api/live' && (method === 'POST' || method === 'DELETE'))
 }
 
 function proxyFlv(req, res, httpPort, streamName) {
@@ -77,25 +104,50 @@ function proxyFlv(req, res, httpPort, streamName) {
   upstream.end()
 }
 
-function presentLive(store, room, catalog, now = new Date()) {
+function clock(store) {
+  return typeof store.now === 'function' ? store.now() : new Date()
+}
+
+function presentLive(store, room, catalog, now = clock(store)) {
   const schedule = store.loadSchedule()
   const aspect = store.publicGuhwoo().aspectRatio
   const next = nextBroadcastStart(schedule, now)
+  const toolsLive = store.liveSource?.() === 'tools'
   return {
     ...room.getState(),
     aspectRatio: aspect === '16:9' ? '16:9' : '9:16',
-    nextStart: formatNextStart(next),
+    nextStart: formatNextStart(next, schedule.timezone),
     replayUrl: schedule.replayUrl || null,
-    replays: catalog?.publicReplays?.() || [],
+    replays: catalog?.publicReplays?.(store.activeRoleId?.() || '') || [],
     records: store.broadcastRecords(),
-    hostName: store.publicGuhwoo().hostName || '',
+    hostName: (toolsLive ? store.loadToolsGuhwoo().hostName : store.publicGuhwoo().hostName) || '',
   }
+}
+
+function roleNames(store) {
+  return Object.fromEntries((store.listRoles().roles || []).map((role) => [role.id, role.name || role.hostName || '未命名']))
+}
+
+async function startTempSource(store, room, override) {
+  const status = room.getState().status
+  if (status !== 'idle') await room.stop()
+  if (override.source === 'tools') return room.start(store.loadToolsGuhwoo())
+  if (!store.activateRole(override.roleId)) throw Object.assign(new Error('请选择已发布角色'), { status: 400 })
+  return room.start(store.loadOfficialGuhwoo())
+}
+
+function recordingType(file) {
+  const ext = path.extname(file).toLowerCase()
+  if (ext === '.mp4') return 'video/mp4'
+  if (ext === '.webm') return 'video/webm'
+  if (ext === '.mov') return 'video/quicktime'
+  return 'video/x-flv'
 }
 
 function sendRecording(req, res, file) {
   const stat = fs.statSync(file)
   const total = stat.size
-  const common = { 'content-type': 'video/x-flv', 'accept-ranges': 'bytes', 'cache-control': 'no-cache' }
+  const common = { 'content-type': recordingType(file), 'accept-ranges': 'bytes', 'cache-control': 'no-cache' }
   const range = typeof req.headers.range === 'string' ? req.headers.range : ''
   const match = /^bytes=(\d*)-(\d*)$/.exec(range)
   if (match) {
@@ -121,14 +173,38 @@ function sendRecording(req, res, file) {
 
 function presentSchedule(store, scheduler) {
   const saved = store.loadSchedule()
+  const now = new Date()
+  const plan = currentPlan(saved, now)
   return {
     ...saved,
-    active: saved.enabled && isInsideSchedule(saved, new Date()),
+    active: saved.plans?.length ? plan != null : saved.enabled && isInsideSchedule(saved, now),
+    currentPlan: plan,
+    nextStart: formatNextStart(nextBroadcastStart(saved, now), saved.timezone),
     lastError: scheduler?.lastError?.() || null,
   }
 }
 
-export function createApp({ store, adminToken, allowedOrigins, room, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null }) {
+export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, unlockLives = null }) {
+  let roleTestLock = Promise.resolve()
+  function withRoleTestLock(task) {
+    const run = roleTestLock.then(task, task)
+    roleTestLock = run.then(() => {}, () => {})
+    return run
+  }
+  let roleTestSeen = Date.now()
+  let roleTestWatching = 0
+  function touchRoleTest() {
+    roleTestSeen = Date.now()
+  }
+  if (roleTest) {
+    const watch = setInterval(() => {
+      const status = roleTest.getState().status
+      if (status === 'idle' || roleTestWatching > 0) return
+      if (Date.now() - roleTestSeen < 5000) return
+      roleTest.stop().catch(() => {})
+    }, 500)
+    watch.unref?.()
+  }
   return http.createServer(async (req, res) => {
     applyCors(req, res, allowedOrigins)
     if (req.method === 'OPTIONS') {
@@ -138,13 +214,10 @@ export function createApp({ store, adminToken, allowedOrigins, room, voices, ass
     }
     const url = new URL(req.url, 'http://localhost')
     try {
-      if (needsAdmin(req.method, url.pathname) && !authorized(req, adminToken)) {
-        return send(res, 401, { error: '口令不正确' })
-      }
       const recordingPrefix = '/media/recordings/'
       if (req.method === 'GET' && url.pathname.startsWith(recordingPrefix)) {
         const id = decodeURIComponent(url.pathname.slice(recordingPrefix.length))
-        const file = catalog?.fileForPublic(id)
+        const file = catalog?.fileForPublic(id, store.activeRoleId?.() || '')
         if (!file) return send(res, 404, { error: 'not found' })
         sendRecording(req, res, file)
         return
@@ -154,6 +227,76 @@ export function createApp({ store, adminToken, allowedOrigins, room, voices, ass
         if (!media || !streamName) return send(res, 404, { error: 'not found' })
         proxyFlv(req, res, media.httpPort, streamName)
         return
+      }
+      if (req.method === 'GET' && url.pathname === '/media/role-test.flv') {
+        const streamName = media?.testStreamName?.()
+        if (!media || !streamName) return send(res, 404, { error: 'not found' })
+        proxyFlv(req, res, media.httpPort, streamName)
+        return
+      }
+      if (roleTest && req.method === 'GET' && url.pathname === '/api/admin/role-test') {
+        touchRoleTest()
+        const state = roleTest.getState()
+        return send(res, 200, { ...state, hostName: roleTest.hostName?.() || roleTest.currentHost || '', roleId: roleTest.currentRoleId || '' })
+      }
+      if (roleTest && req.method === 'POST' && url.pathname === '/api/admin/role-test') {
+        const body = await readBody(req)
+        roleTestWatching += 1
+        touchRoleTest()
+        try {
+          const started = await withRoleTestLock(async () => {
+            const account = store.loadAccount()
+            if (account.apiKey && account.apiKey === account.testApiKey && room.getState().status !== 'idle') {
+              throw Object.assign(new Error('正式直播正在使用同一把 Guhwoo key，当前套餐只允许 1 路会话。请先停正式直播，或在基础里保存另一把测试 key'), { status: 409 })
+            }
+            const stopCurrent = async () => {
+              if (roleTest.getState().status === 'idle') return
+              await roleTest.stop().catch((error) => { if (error.status !== 409) throw error })
+            }
+            await stopCurrent()
+            const config = store.roleTestConfig(body.roleId)
+            roleTest.currentHost = config.hostName || ''
+            roleTest.currentRoleId = body.roleId || ''
+            roleTest.faceRules = config.faceRules || null
+            const view = (state) => ({ ...state, hostName: roleTest.hostName?.() || config.hostName || '', roleId: roleTest.currentRoleId || '' })
+            for (let attempt = 0; attempt < 4; attempt += 1) {
+              try {
+                return view(await roleTest.start(config))
+              } catch (error) {
+                if (error.status !== 429 || attempt === 3) {
+                  if (roleTest.getState().status === 'idle') roleTest.currentRoleId = ''
+                  throw error
+                }
+                await stopCurrent()
+                await new Promise((resolve) => setTimeout(resolve, 200 * (attempt + 1)))
+              }
+            }
+          })
+          touchRoleTest()
+          return send(res, 200, started)
+        } finally {
+          roleTestWatching = Math.max(0, roleTestWatching - 1)
+          touchRoleTest()
+        }
+      }
+      if (roleTest && req.method === 'DELETE' && url.pathname === '/api/admin/role-test') {
+        touchRoleTest()
+        const stopped = await roleTest.stop()
+        roleTest.currentRoleId = ''
+        return send(res, 200, stopped)
+      }
+      if (roleTest && req.method === 'POST' && url.pathname === '/api/admin/role-test/chat') {
+        touchRoleTest()
+        const body = await readBody(req)
+        await roleTest.chat(
+          { playerId: 'role-test', nickname: '测试', avatarUrl: '' },
+          String(body.text || ''),
+          body.tier,
+          Number(body.seconds),
+          Number(body.price),
+          '',
+        )
+        return send(res, 200, { ok: true })
       }
       if (req.method === 'GET' && url.pathname === '/api/funloom') return send(res, 200, store.publicFunloom())
       if (funloomLogin && req.method === 'GET' && url.pathname === '/api/funloom/login') return send(res, 200, funloomLogin.config())
@@ -176,6 +319,15 @@ export function createApp({ store, adminToken, allowedOrigins, room, voices, ass
       if (shop && req.method === 'POST' && url.pathname === '/api/gifts') {
         return send(res, 200, await shop.gift(chatToken(req), await readBody(req)))
       }
+      if (reports && req.method === 'POST' && url.pathname === '/api/reports') {
+        const player = funloomLogin?.viewer(chatToken(req))
+        if (!player) return send(res, 401, { error: '请先登录' })
+        const body = await readBody(req)
+        const messageId = String(body.messageId || '').trim()
+        const message = (room.getState().chats || []).find((item) => item.id === messageId)
+        if (!message) return send(res, 404, { error: '这条弹幕已经不在了' })
+        return send(res, 200, reports.submit({ reporter: player, message, reason: body.reason }))
+      }
       if (req.method === 'GET' && url.pathname === '/api/guhwoo') return send(res, 200, store.publicGuhwoo())
       if (req.method === 'GET' && url.pathname === '/api/live') return send(res, 200, presentLive(store, room, catalog))
       if (req.method === 'POST' && url.pathname === '/api/live') {
@@ -185,15 +337,39 @@ export function createApp({ store, adminToken, allowedOrigins, room, voices, ass
         return send(res, 200, room.control(await readBody(req)))
       }
       if (req.method === 'DELETE' && url.pathname === '/api/live') {
+        const schedule = store.loadSchedule()
+        if (activeOverride(schedule, clock(store))) store.saveSchedule({ ...schedule, pauseCurrent: true })
         return send(res, 200, await room.stop())
       }
-      if (req.method === 'GET' && url.pathname === '/api/admin/live') return send(res, 200, await room.adminState())
+      if (req.method === 'POST' && url.pathname === '/api/admin/temp-live/preview') {
+        const body = await readBody(req)
+        const schedule = store.loadSchedule()
+        if (!parseDateTime(body.startAt) || !parseDateTime(body.endAt)) throw new Error('开播时间不正确')
+        return send(res, 200, { conflicts: overrideConflicts(schedule.plans, body.startAt, body.endAt, schedule.timezone, roleNames(store)) })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/admin/temp-live') {
+        const saved = store.saveTempLive(await readBody(req))
+        const override = activeOverride(saved, clock(store))
+        if (override && override.stopped !== true) await startTempSource(store, room, override)
+        return send(res, 200, presentLive(store, room, catalog))
+      }
+      if (req.method === 'GET' && url.pathname === '/api/admin/live') {
+        return send(res, 200, { ...(await room.adminState()), source: store.liveSource?.() === 'tools' ? 'tools' : 'role' })
+      }
       if (req.method === 'GET' && url.pathname === '/api/admin/funloom') return send(res, 200, store.adminFunloom())
       if (req.method === 'PUT' && url.pathname === '/api/admin/funloom') {
         return send(res, 200, store.saveFunloom(await readBody(req)))
       }
       if (req.method === 'GET' && url.pathname === '/api/admin/recordings') {
-        return send(res, 200, { recordings: catalog?.list() || [] })
+        return send(res, 200, catalog?.library(libraryRoles(store)) || { groups: [] })
+      }
+      const recordingFile = '/api/admin/recordings/file/'
+      if (req.method === 'GET' && url.pathname.startsWith(recordingFile)) {
+        const id = decodeURIComponent(url.pathname.slice(recordingFile.length))
+        const file = catalog?.fileForAdmin(id)
+        if (!file) return send(res, 404, { error: 'not found' })
+        sendRecording(req, res, file)
+        return
       }
       const recordingAdmin = '/api/admin/recordings/'
       if (url.pathname.startsWith(recordingAdmin)) {
@@ -208,9 +384,46 @@ export function createApp({ store, adminToken, allowedOrigins, room, voices, ass
           if (hasTitle && typeof body.title !== 'string') return send(res, 400, { error: '标题不正确' })
           if (hasShown) catalog.setShown(id, body.shown)
           if (hasTitle) catalog.setTitle(id, body.title)
-          return send(res, 200, { recordings: catalog.list() })
+          return send(res, 200, catalog.library(libraryRoles(store)))
         }
-        if (req.method === 'DELETE') return send(res, 200, { recordings: catalog.remove(id) })
+        if (req.method === 'DELETE') {
+          catalog.remove(id)
+          return send(res, 200, catalog.library(libraryRoles(store)))
+        }
+      }
+      const roleFace = url.pathname.match(/^\/api\/admin\/roles\/([^/]+)\/faces\/([^/]+)$/)
+      if (req.method === 'GET' && roleFace) {
+        const image = store.faceImage(decodeURIComponent(roleFace[1]), decodeURIComponent(roleFace[2]))
+        if (typeof image === 'string' && image.startsWith('https://')) {
+          res.writeHead(302, { location: image, 'cache-control': 'no-cache' })
+          res.end()
+          return
+        }
+        const decoded = decodeFaceImage(image)
+        if (!decoded) return send(res, 404, { error: 'not found' })
+        res.writeHead(200, { 'content-type': decoded.type, 'cache-control': 'no-cache' })
+        res.end(decoded.bytes)
+        return
+      }
+      const roleRecordings = url.pathname.match(/^\/api\/admin\/roles\/([^/]+)\/recordings$/)
+      if (roleRecordings) {
+        const roleId = decodeURIComponent(roleRecordings[1])
+        if (!catalog) return send(res, 404, { error: 'not found' })
+        if (req.method === 'GET') return send(res, 200, { recordings: catalog.listRole(roleId) })
+        if (req.method === 'POST') {
+          const rawName = typeof req.headers['x-filename'] === 'string' ? req.headers['x-filename'] : ''
+          let filename = rawName
+          try { filename = decodeURIComponent(rawName) } catch { filename = rawName }
+          const bytes = await readRaw(req, 200 * 1024 * 1024)
+          catalog.upload(roleId, { filename, bytes })
+          return send(res, 200, { recordings: catalog.listRole(roleId) })
+        }
+      }
+      if (req.method === 'POST' && url.pathname === '/api/admin/live-sessions/unlock') {
+        if (!unlockLives) return send(res, 404, { error: 'not found' })
+        const result = await unlockLives()
+        await onScheduleSaved?.()
+        return send(res, 200, { ...result, schedule: presentSchedule(store, scheduler) })
       }
       if (req.method === 'GET' && url.pathname === '/api/admin/schedule') return send(res, 200, presentSchedule(store, scheduler))
       if (req.method === 'PUT' && url.pathname === '/api/admin/schedule') {
@@ -220,12 +433,18 @@ export function createApp({ store, adminToken, allowedOrigins, room, voices, ass
       }
       if (req.method === 'GET' && url.pathname === '/api/admin/roles') return send(res, 200, store.listRoles())
       if (req.method === 'POST' && url.pathname === '/api/admin/roles') return send(res, 200, store.createRole())
+      const roleActivate = url.pathname.match(/^\/api\/admin\/roles\/([^/]+)\/activate$/)
+      if (req.method === 'POST' && roleActivate) {
+        if (room.getState().status !== 'idle') return send(res, 409, { error: '已有直播时不能更换开播角色' })
+        if (!store.activateRole(decodeURIComponent(roleActivate[1]))) return send(res, 400, { error: '请选择已发布角色' })
+        return send(res, 200, store.listRoles())
+      }
       const roleCopy = url.pathname.match(/^\/api\/admin\/roles\/([^/]+)\/copy$/)
       if (req.method === 'POST' && roleCopy) return send(res, 200, store.copyRole(decodeURIComponent(roleCopy[1])))
       const roleItem = url.pathname.match(/^\/api\/admin\/roles\/([^/]+)$/)
       if (roleItem) {
         const id = decodeURIComponent(roleItem[1])
-        if (req.method === 'GET') return send(res, 200, store.roleDetail(id))
+        if (req.method === 'GET') return send(res, 200, presentAdminRole(store.roleDetail(id)))
         if (req.method === 'PUT') return send(res, 200, store.saveRole(id, await readBody(req)))
         if (req.method === 'DELETE') {
           const live = room.getState()
@@ -233,6 +452,14 @@ export function createApp({ store, adminToken, allowedOrigins, room, voices, ass
           if (active && live.status !== 'idle') return send(res, 409, { error: '直播中不能删除当前角色' })
           return send(res, 200, store.deleteRole(id))
         }
+      }
+      if (req.method === 'GET' && url.pathname === '/api/admin/account-keys') return send(res, 200, store.adminAccountKeys())
+      if (req.method === 'PUT' && url.pathname === '/api/admin/account-keys') {
+        return send(res, 200, store.saveAccountKeys(await readBody(req)))
+      }
+      if (req.method === 'GET' && url.pathname === '/api/admin/tms') return send(res, 200, store.adminTms())
+      if (req.method === 'PUT' && url.pathname === '/api/admin/tms') {
+        return send(res, 200, store.saveTms(await readBody(req)))
       }
       if (req.method === 'GET' && url.pathname === '/api/admin/config') return send(res, 200, store.adminGuhwoo())
       if (req.method === 'PUT' && url.pathname === '/api/admin/config') {
@@ -256,7 +483,7 @@ export function createApp({ store, adminToken, allowedOrigins, room, voices, ass
       }
       send(res, 404, { error: 'not found' })
     } catch (error) {
-      send(res, error.status || 400, { error: error.message })
+      send(res, error.status || 400, { error: error.message, ...(error.conflicts ? { conflicts: error.conflicts } : {}) })
     }
   })
 }

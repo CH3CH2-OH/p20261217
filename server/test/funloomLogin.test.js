@@ -57,6 +57,27 @@ test('exchange returns the Funloom nickname and avatar', async () => {
   assert.equal(login.viewer('other'), null)
 })
 
+test('a second login for the same account invalidates the previous chat token', async () => {
+  const login = createFunloomLogin(savedStore(), {
+    createClient() {
+      return {
+        auth: {
+          async exchangeCode() {
+            return { link: { funloomUserId: 'user-1' }, profileAccessToken: 'profile-token' }
+          },
+          async getUserProfile() {
+            return { nickname: '小明', avatarUrl: '' }
+          },
+        },
+      }
+    },
+  })
+  const first = await login.exchange({ code: 'auth-code-1', externalUserId: 'viewer-abcdef12' })
+  const second = await login.exchange({ code: 'auth-code-2', externalUserId: 'viewer-abcdef99' })
+  assert.equal(login.viewer(first.chatToken), null)
+  assert.equal(login.viewer(second.chatToken).id, 'user-1')
+})
+
 test('exchange reports an invalid Funloom code', async () => {
   const login = createFunloomLogin(savedStore(), {
     createClient() {

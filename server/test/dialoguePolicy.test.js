@@ -93,3 +93,80 @@ test('a registered policy can replace the selection rule', async () => {
 test('an unknown dialogue policy is rejected', () => {
   assert.throws(() => createDialoguePolicy('missing', {}), /未知的发言筛选/)
 })
+
+test('reading policy finishes the current line before a higher tier', async () => {
+  const sent = []
+  const returned = []
+  const time = fakeTime()
+  const policy = createDialoguePolicy('reading', {
+    now: time.now,
+    schedule: time.schedule,
+    cancel: time.cancel,
+    random: () => 0,
+    deliver: async (line) => sent.push(line.text),
+    onReturn: (line) => returned.push(line.text),
+  })
+  await policy.offer({ id: 'blue-1', text: '蓝', nickname: '甲', tier: 'blue', seconds: 30, sentAt: 0 })
+  await policy.offer({ id: 'red-1', text: '红', nickname: '乙', tier: 'red', seconds: 30, sentAt: 1 })
+  await policy.offer({ id: 'yellow-1', text: '黄', nickname: '丙', tier: 'yellow', seconds: 30, sentAt: 2 })
+  assert.deepEqual(sent, ['蓝'])
+  policy.spoken({ start: 0, end: 2 })
+  await time.advance(1999)
+  assert.deepEqual(sent, ['蓝'])
+  await time.advance(1)
+  assert.deepEqual(sent, ['蓝', '红'])
+  policy.spoken({ start: 2, end: 3 })
+  await time.advance(1000)
+  assert.deepEqual(sent, ['蓝', '红', '黄'])
+  assert.deepEqual(returned, [])
+})
+
+test('reading policy draws one unread ordinary line only when no paid line is waiting', async () => {
+  const sent = []
+  const time = fakeTime()
+  const policy = createDialoguePolicy('reading', {
+    now: time.now,
+    schedule: time.schedule,
+    cancel: time.cancel,
+    random: () => 0.99,
+    deliver: async (line) => sent.push(line.text),
+  })
+  await policy.offer({ id: 'busy', text: '占着', nickname: '丁', tier: 'blue', seconds: 30, sentAt: 0 })
+  await policy.offer({ id: 'p1', text: '甲', nickname: '甲', tier: '', seconds: 0, sentAt: 1 })
+  await policy.offer({ id: 'p2', text: '乙', nickname: '乙', tier: '', seconds: 0, sentAt: 2 })
+  await policy.offer({ id: 'sc', text: '红', nickname: '丙', tier: 'red', seconds: 10, sentAt: 3 })
+  assert.deepEqual(sent, ['占着'])
+  policy.spoken({ start: 0, end: 1 })
+  await time.advance(1000)
+  assert.deepEqual(sent, ['占着', '红'])
+  policy.spoken({ start: 1, end: 2 })
+  await time.advance(1000)
+  assert.deepEqual(sent, ['占着', '红', '乙'])
+  policy.spoken({ start: 2, end: 3 })
+  await time.advance(1000)
+  assert.deepEqual(sent, ['占着', '红', '乙', '甲'])
+})
+
+test('reading policy returns an unread paid line when it expires and drops the oldest ordinary line past 50', async () => {
+  const returned = []
+  const time = fakeTime()
+  const policy = createDialoguePolicy('reading', {
+    now: time.now,
+    schedule: time.schedule,
+    cancel: time.cancel,
+    random: () => 0,
+    plainLimit: 2,
+    deliver: async () => {},
+    onReturn: (line) => returned.push(line.id),
+  })
+  await policy.offer({ id: 'hold', text: '占着', nickname: '甲', tier: 'blue', seconds: 100, sentAt: 0 })
+  await policy.offer({ id: 'expire', text: '会过期', nickname: '乙', tier: 'green', seconds: 5, sentAt: 0 })
+  await policy.offer({ id: 'a', text: 'a', nickname: '甲', tier: '', seconds: 0, sentAt: 1 })
+  await policy.offer({ id: 'b', text: 'b', nickname: '乙', tier: '', seconds: 0, sentAt: 2 })
+  await policy.offer({ id: 'c', text: 'c', nickname: '丙', tier: '', seconds: 0, sentAt: 3 })
+  assert.deepEqual(returned, ['a'])
+  await time.advance(5000)
+  assert.deepEqual(returned, ['a', 'expire'])
+  policy.reset()
+  assert.deepEqual(returned.sort(), ['a', 'b', 'c', 'expire'])
+})

@@ -170,8 +170,8 @@ test('gift route broadcasts to watchers and wallet uses the chat token header', 
   const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], shop })
   broadcast = attachHub(server, { room, allowedOrigins: ['http://localhost:5173'], viewer: login.viewer }).broadcast
   const base = await listen(server)
-  const denied = await fetch(base + '/api/admin/products')
-  assert.equal(denied.status, 401)
+  const listedAdmin = await fetch(base + '/api/admin/products')
+  assert.equal(listedAdmin.status, 200)
   const listed = await fetch(base + '/api/products')
   assert.equal((await listed.json()).items[0].name, '玫瑰')
   const { WebSocket } = await import('ws')
@@ -223,4 +223,90 @@ test('danmaku exchange spends the tier price and records the same amount of KK',
   await poor.shop.save({ items: [{ itemId: 'green-1', enabled: true, seconds: 90 }] })
   await assert.rejects(poor.shop.danmaku('token-1', { itemId: 'green-1', idempotencyKey: 'danmaku-key-2' }), (error) => error.status === 402 && error.message === '余额不足，请先充值')
   assert.deepEqual(poor.contributions, [])
+})
+
+test('a known balance lets the danmaku be quoted before Funloom charges', async () => {
+  let exchanged = false
+  let release = () => {}
+  const gate = new Promise((resolve) => { release = resolve })
+  const { shop, contributions } = fixture(catalogClient({
+    wallet: { async getBalance() { return { balance: 50, currency: 'diamonds' } } },
+    app: { async getConfig() { return { items: [{ itemId: 'green-1', name: '绿色弹幕', exchangePrice: 30 }] } } },
+    items: {
+      async exchange() {
+        exchanged = true
+        await gate
+        return { balance: 70, itemName: '绿色弹幕' }
+      },
+    },
+  }))
+  await shop.save({ items: [{ itemId: 'green-1', enabled: true, seconds: 90 }] })
+  await shop.wallet('token-1')
+  const preview = await shop.quoteDanmaku('token-1', { itemId: 'green-1', idempotencyKey: 'danmaku-key-1' })
+  assert.equal(exchanged, false)
+  assert.equal(preview.balance, 20)
+  assert.equal(preview.tier, 'green')
+  await assert.rejects(shop.quoteDanmaku('token-1', { itemId: 'green-1', idempotencyKey: 'danmaku-key-3' }), (error) => error.status === 402 && error.message === '余额不足，请先充值')
+  assert.equal(exchanged, false)
+  const settled = shop.collectDanmaku('token-1', { itemId: 'green-1', idempotencyKey: 'danmaku-key-1' })
+  assert.equal(exchanged, true)
+  release()
+  assert.equal((await settled).balance, 70)
+  assert.deepEqual(contributions, [{ playerId: 'user-1', amount: 30 }])
+})
+
+test('an unread danmaku hold is released without charging Funloom', async () => {
+  let exchanged = false
+  const { shop, contributions } = fixture(catalogClient({
+    wallet: { async getBalance() { return { balance: 50, currency: 'diamonds' } } },
+    app: { async getConfig() { return { items: [{ itemId: 'green-1', name: '绿色弹幕', exchangePrice: 30 }] } } },
+    items: { async exchange() { exchanged = true; return { balance: 20, itemName: '绿色弹幕' } } },
+  }))
+  await shop.save({ items: [{ itemId: 'green-1', enabled: true, seconds: 90 }] })
+  await shop.wallet('token-1')
+  const preview = await shop.quoteDanmaku('token-1', { itemId: 'green-1', idempotencyKey: 'danmaku-key-1' })
+  assert.equal(preview.balance, 20)
+  const released = await shop.releaseDanmaku('token-1', { idempotencyKey: 'danmaku-key-1' })
+  assert.equal(exchanged, false)
+  assert.equal(released.balance, 50)
+  assert.deepEqual(contributions, [])
+  await assert.rejects(shop.collectDanmaku('token-1', { itemId: 'green-1', idempotencyKey: 'danmaku-key-1' }), (error) => error.status === 400)
+})
+
+test('a two-decimal balance can buy a cheaper danmaku and keeps the remainder', async () => {
+  const { shop, contributions } = fixture(catalogClient({
+    wallet: { async getBalance() { return { balance: 135.67, currency: 'diamonds' } } },
+    app: { async getConfig() { return { items: [{ itemId: 'plain-1', name: '普通弹幕', exchangePrice: 1 }, { itemId: 'blue-1', name: '蓝色 SC', exchangePrice: 54 }, { itemId: 'green-1', name: '绿色 SC', exchangePrice: 200 }] } } },
+    items: {
+      async exchange() { return { balance: 134.67, itemName: '普通弹幕' } },
+    },
+  }))
+  await shop.save({ items: [
+    { itemId: 'plain-1', enabled: true, seconds: 0 },
+    { itemId: 'blue-1', enabled: true, seconds: 100 },
+    { itemId: 'green-1', enabled: true, seconds: 200 },
+  ] })
+  assert.deepEqual(await shop.wallet('token-1'), { balance: 135.67, currency: 'diamonds' })
+  const preview = await shop.quoteDanmaku('token-1', { itemId: 'plain-1', idempotencyKey: 'danmaku-key-1' })
+  assert.equal(preview.balance, 134.67)
+  assert.equal(preview.price, 1)
+  const paid = await shop.collectDanmaku('token-1', { itemId: 'plain-1', idempotencyKey: 'danmaku-key-1' })
+  assert.equal(paid.balance, 134.67)
+  assert.deepEqual(contributions, [{ playerId: 'user-1', amount: 1 }])
+  const blue = await shop.quoteDanmaku('token-1', { itemId: 'blue-1', idempotencyKey: 'danmaku-key-2' })
+  assert.equal(blue.balance, 80.67)
+  await shop.releaseDanmaku('token-1', { idempotencyKey: 'danmaku-key-2' })
+  await assert.rejects(shop.quoteDanmaku('token-1', { itemId: 'green-1', idempotencyKey: 'danmaku-key-3' }), (error) => error.status === 402 && error.message === '余额不足，请先充值')
+})
+
+test('platform items may use a two-decimal KK price', async () => {
+  const { shop } = fixture(catalogClient({
+    app: { async getConfig() { return { items: [{ itemId: 'plain-1', name: '普通弹幕', exchangePrice: 1.5 }] } } },
+    wallet: { async getBalance() { return { balance: 10.25, currency: 'diamonds' } } },
+  }))
+  await shop.save({ items: [{ itemId: 'plain-1', enabled: true, seconds: 0 }] })
+  assert.deepEqual(await shop.publicList(), { items: [{ itemId: 'plain-1', name: '普通弹幕', exchangePrice: 1.5, seconds: 0, emoji: '' }] })
+  const preview = await shop.quoteDanmaku('token-1', { itemId: 'plain-1', idempotencyKey: 'danmaku-key-1' })
+  assert.equal(preview.price, 1.5)
+  assert.equal(preview.balance, 8.75)
 })

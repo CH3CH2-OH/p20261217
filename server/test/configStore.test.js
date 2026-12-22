@@ -56,6 +56,7 @@ test('funloom validation names the bad field', () => {
 test('guhwoo save masks the key and an empty key keeps the old one', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
   store.saveGuhwoo({
     apiKey: 'gw_live_secret',
     image: 'https://example.com/a.png',
@@ -66,7 +67,8 @@ test('guhwoo save masks the key and an empty key keeps the old one', () => {
     ingestHost: '203.0.113.10',
   })
   assert.equal(store.adminGuhwoo().apiKeyMask, '••••cret')
-  assert.equal(store.publicGuhwoo().configured, true)
+  assert.equal(store.adminGuhwoo().configured, true)
+  assert.equal(store.publicGuhwoo().configured, false)
   assert.equal('apiKey' in store.publicGuhwoo(), false)
   assert.equal(JSON.stringify(store.publicGuhwoo()).includes('rtmp://'), false)
   assert.match(store.adminGuhwoo().rtmpUrl, /^rtmp:\/\/203\.0\.113\.10:1935\/live\//)
@@ -79,12 +81,12 @@ test('guhwoo save masks the key and an empty key keeps the old one', () => {
     persona: '主持',
     ingestHost: '203.0.113.10',
   })
-  assert.equal(store.loadGuhwoo().streamKey, streamKey)
-  assert.equal(store.loadGuhwoo().apiKey, 'gw_live_secret')
-  assert.equal(store.loadGuhwoo().image, 'https://example.com/b.png')
-  assert.equal(store.loadGuhwoo().aspectRatio, 'auto')
-  assert.equal(store.loadGuhwoo().brain, 'hosted')
-  assert.equal(store.loadGuhwoo().language, 'zh')
+  assert.equal(store.loadToolsGuhwoo().streamKey, streamKey)
+  assert.equal(store.loadToolsGuhwoo().apiKey, 'gw_live_secret')
+  assert.equal(store.loadToolsGuhwoo().image, 'https://example.com/b.png')
+  assert.equal(store.loadToolsGuhwoo().aspectRatio, 'auto')
+  assert.equal(store.loadToolsGuhwoo().brain, 'hosted')
+  assert.equal('language' in store.loadToolsGuhwoo(), false)
   assert.equal(store.publicGuhwoo().hostName, '')
   store.saveGuhwoo({
     apiKey: '',
@@ -95,7 +97,8 @@ test('guhwoo save masks the key and an empty key keeps the old one', () => {
     persona: '主持',
     ingestHost: '203.0.113.10',
   })
-  assert.equal(store.publicGuhwoo().hostName, 'Aster')
+  assert.equal(store.adminGuhwoo().hostName, 'Aster')
+  assert.equal(store.publicGuhwoo().hostName, '')
   assert.throws(() => store.saveGuhwoo({
     apiKey: '', image: 'https://example.com/b.png', description: '外貌', voice: '温柔女声', persona: '主持', ingestHost: '203.0.113.10', hostName: '名'.repeat(33),
   }), /hostName/)
@@ -104,6 +107,7 @@ test('guhwoo save masks the key and an empty key keeps the old one', () => {
 test('guhwoo session settings are saved and extra push urls stay off the public view', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
   store.saveGuhwoo({
     apiKey: 'gw_live_secret',
     image: 'https://example.com/a.png',
@@ -111,7 +115,6 @@ test('guhwoo session settings are saved and extra push urls stay off the public 
     voice: '温柔女声',
     persona: '',
     brain: 'none',
-    language: 'en',
     aspectRatio: '16:9',
     ingestHost: '203.0.113.10',
     maxDurationSeconds: 1800,
@@ -121,9 +124,9 @@ test('guhwoo session settings are saved and extra push urls stay off the public 
     scenes: [{ id: 'sofa', image: 'https://example.com/sofa.jpg', description: '一角有落地灯的沙发' }],
     extraRtmpUrls: ['rtmps://live.example.com/app/key'],
   })
-  const saved = store.loadGuhwoo()
+  const saved = store.loadToolsGuhwoo()
   assert.equal(saved.brain, 'none')
-  assert.equal(saved.language, 'en')
+  assert.equal('language' in saved, false)
   assert.equal(saved.maxDurationSeconds, 1800)
   assert.equal(saved.idleTimeoutSeconds, 300)
   assert.equal(saved.startImage, 'sofa')
@@ -131,6 +134,7 @@ test('guhwoo session settings are saved and extra push urls stay off the public 
   assert.deepEqual(saved.extraRtmpUrls, ['rtmps://live.example.com/app/key'])
   assert.equal(JSON.stringify(store.publicGuhwoo()).includes('live.example.com'), false)
   assert.equal(store.adminGuhwoo().extraRtmpUrls[0], 'rtmps://live.example.com/app/key')
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
   store.saveGuhwoo({
     apiKey: 'gw_live_secret',
     image: 'https://example.com/a.png',
@@ -138,13 +142,12 @@ test('guhwoo session settings are saved and extra push urls stay off the public 
     voice: '温柔女声',
     persona: '',
     brain: 'none',
-    language: 'en',
     ingestHost: '203.0.113.10',
     voiceSource: 'client',
     idlePrompt: '看镜头 | 2\n整理头发 | 1',
   })
-  assert.equal(store.loadGuhwoo().voiceSource, 'client')
-  assert.deepEqual(store.loadGuhwoo().idleActions, [
+  assert.equal(store.loadToolsGuhwoo().voiceSource, 'client')
+  assert.deepEqual(store.loadToolsGuhwoo().idleActions, [
     { prompt: '看镜头', weight: 2 },
     { prompt: '整理头发', weight: 1 },
   ])
@@ -159,6 +162,7 @@ test('guhwoo session settings are saved and extra push urls stay off the public 
 test('roles overview lists cards and the active role is what goes on air', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
   store.saveGuhwoo({
     apiKey: 'gw_live_secret',
     hostName: 'Aster',
@@ -167,6 +171,16 @@ test('roles overview lists cards and the active role is what goes on air', () =>
     voice: '温柔女声',
     persona: '主持',
     ingestHost: '203.0.113.10',
+  })
+  const seeded = store.createRole().roles.find((role) => role.name === '新角色')
+  store.saveRole(seeded.id, {
+    hostName: 'Aster',
+    image: 'https://example.com/aster.png',
+    description: '外貌',
+    voice: '温柔女声',
+    persona: '主持',
+    gender: '女', published: true,
+    active: true,
   })
   const listed = store.listRoles()
   assert.equal(listed.roles.length, 1)
@@ -191,7 +205,7 @@ test('roles overview lists cards and the active role is what goes on air', () =>
   store.saveRole(draft.id, {
     hostName: '琳',
     image: 'https://example.com/lin-cover.png',
-    published: true,
+    gender: '女', published: true,
     active: false,
     gender: '女',
     roomTitle: '午夜酒馆',
@@ -200,10 +214,10 @@ test('roles overview lists cards and the active role is what goes on air', () =>
     boundary: '可聊旅途',
     autoSwitch: true,
     replays: [{ title: '开场', seconds: 42 }],
-    faces: [{ name: '举杯微笑', image: 'https://example.com/face.png', opening: true, targets: ['扑克牌'], condition: '准备举杯', maxRounds: '不限' }],
+    faces: [{ name: '举杯微笑', image: 'data:image/png;base64,aGVsbG8=', opening: true, targets: ['扑克牌'], condition: '准备举杯', maxRounds: '不限' }],
   })
   const detail = store.roleDetail(draft.id)
-  assert.equal(store.listRoles().roles.find((role) => role.name === '琳').image, 'https://example.com/lin-cover.png')
+  assert.equal(store.listRoles().roles.find((role) => role.name === '琳').image, `/api/admin/roles/${draft.id}/faces/${detail.faces[0].id}`)
   assert.equal(detail.published, true)
   assert.equal(detail.active, false)
   assert.equal(detail.gender, '女')
@@ -223,11 +237,11 @@ test('roles overview lists cards and the active role is what goes on air', () =>
     description: '外貌',
     voice: '温柔女声',
     persona: '主持',
-    published: true,
+    gender: '女', published: true,
     active: true,
   })
   assert.equal(store.loadGuhwoo().hostName, '琳')
-  assert.equal(store.loadGuhwoo().image, 'https://example.com/lin.png')
+  assert.equal(store.loadGuhwoo().image, 'data:image/png;base64,aGVsbG8=')
   assert.equal(store.loadGuhwoo().apiKey, 'gw_live_secret')
   const after = store.listRoles().roles
   assert.equal(after.find((role) => role.name === '琳').active, true)
@@ -237,4 +251,775 @@ test('roles overview lists cards and the active role is what goes on air', () =>
   assert.equal(store.listRoles().roles.some((role) => role.name === '琳'), false)
   assert.equal(store.publicGuhwoo().configured, false)
   assert.equal(store.loadGuhwoo().apiKey, 'gw_live_secret')
+})
+
+test('saving a role can change the public ingest port used in the RTMP URL', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret',
+    hostName: 'Aster',
+    image: 'https://example.com/aster.png',
+    description: '外貌',
+    voice: '温柔女声',
+    persona: '主持',
+    ingestHost: '203.0.113.10',
+    ingestPort: 11913,
+  })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, {
+    hostName: 'Aster',
+    image: 'https://example.com/aster.png',
+    gender: '女', published: true,
+    active: true,
+    ingestHost: '203.0.113.10',
+    ingestPort: 10206,
+  })
+  assert.equal(store.loadGuhwoo().ingestPort, 10206)
+  assert.equal(store.roleDetail(roleId).ingestPort, 10206)
+  assert.match(store.roleDetail(roleId).rtmpUrl, /^rtmp:\/\/203\.0\.113\.10:10206\/live\//)
+  store.saveRole(roleId, {
+    hostName: 'Aster',
+    image: 'https://example.com/aster.png',
+    gender: '女', published: true,
+    active: true,
+  })
+  assert.equal(store.loadGuhwoo().ingestPort, 10206)
+  assert.throws(() => store.saveRole(roleId, {
+    hostName: 'Aster',
+    image: 'https://example.com/aster.png',
+    gender: '女', published: true,
+    active: true,
+    ingestPort: 0,
+  }), /ingestPort/)
+  assert.equal(store.loadGuhwoo().ingestPort, 10206)
+})
+
+test('face scene ids stay stable across saves', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret',
+    hostName: 'Aster',
+    image: 'https://example.com/aster.png',
+    description: '外貌',
+    voice: '温柔女声',
+    persona: '主持',
+    ingestHost: '203.0.113.10',
+  })
+  const roleId = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(roleId, {
+    hostName: '豆包',
+    gender: '女', published: true,
+    faces: [
+      { name: '卧室', image: 'data:image/jpeg;base64,YQ==', opening: false },
+      { name: '厨房', image: 'data:image/jpeg;base64,Yg==', opening: true },
+    ],
+  })
+  const first = store.roleDetail(roleId).faces.map((face) => face.id)
+  assert.deepEqual(first, ['face1', 'face2'])
+  store.saveRole(roleId, {
+    hostName: '豆包',
+    gender: '女', published: true,
+    faces: [
+      { id: 'face2', name: '厨房', image: 'data:image/jpeg;base64,Yg==', opening: true },
+      { id: 'customRoom', name: '卧室', image: 'data:image/jpeg;base64,YQ==', opening: false },
+    ],
+  })
+  assert.deepEqual(store.roleDetail(roleId).faces.map((face) => [face.id, face.name, face.opening]), [
+    ['face2', '厨房', true],
+    ['customRoom', '卧室', false],
+  ])
+})
+
+test('live scenes come from later faces and ignore tools scenes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret',
+    hostName: 'Aster',
+    image: 'https://example.com/aster.png',
+    description: '外貌',
+    voice: '温柔女声',
+    persona: '主持',
+    ingestHost: '203.0.113.10',
+    scenes: [{ id: 'sofa', image: 'https://example.com/sofa.jpg', description: '沙发' }],
+    startImage: 'sofa',
+  })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, {
+    hostName: '豆包',
+    description: '外貌',
+    voice: '温柔女声',
+    persona: '主持',
+    gender: '女', published: true,
+    active: true,
+    faces: [
+      { name: '举杯微笑', image: 'data:image/png;base64,aGVsbG8=', opening: false },
+      { name: '扑克牌', image: 'data:image/jpeg;base64,YQ==', opening: true },
+      { name: '空图', image: '', opening: false },
+    ],
+  })
+  assert.deepEqual(store.prepareLiveScenes(), {
+    scenes: [{ id: 'face1', image: 'data:image/png;base64,aGVsbG8=', description: '举杯微笑' }],
+    startImage: '',
+  })
+  assert.equal(store.loadOfficialGuhwoo().image, 'data:image/jpeg;base64,YQ==')
+  assert.deepEqual(store.loadToolsGuhwoo().scenes.map((scene) => scene.id), ['sofa'])
+  assert.throws(() => store.saveRole(roleId, {
+    gender: '女', published: true,
+    active: true,
+    faces: [{ name: '差分1', image: '', opening: true }],
+  }), /请填写形象图片/)
+})
+
+test('live start refuses a published role whose character picture is missing', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const dataDir = path.join(root, 'data')
+  fs.mkdirSync(dataDir, { recursive: true })
+  fs.writeFileSync(path.join(dataDir, 'roles.json'), JSON.stringify({
+    activeId: 'roleempty',
+    roles: [{
+      id: 'roleempty',
+      hostName: '豆包',
+      image: '',
+      description: '外貌',
+      voice: '声音',
+      persona: '人设',
+      gender: '女',
+      published: true,
+      faces: [{ id: 'face1', name: '差分1', image: '', opening: true }],
+    }],
+  }))
+  const store = createConfigStore({ dataDir, projectRoot: root })
+  assert.throws(() => store.prepareLiveScenes(), /请填写形象图片/)
+})
+
+test('live scenes refuse more than 19 pictured faces', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret', testApiKey: 'gw_live_testkey' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret',
+    hostName: 'Aster',
+    image: 'https://example.com/aster.png',
+    description: '外貌',
+    voice: '温柔女声',
+    persona: '主持',
+    ingestHost: '203.0.113.10',
+  })
+  const roleId = store.createRole().roles[0].id
+  const faces = Array.from({ length: 21 }, (_, index) => ({
+    name: index === 0 ? '差分1' : `差分${index}`,
+    image: `data:image/jpeg;base64,${Buffer.from(`face${index + 1}`).toString('base64')}`,
+    opening: index === 0,
+  }))
+  store.saveRole(roleId, {
+    hostName: 'Aster',
+    image: 'https://example.com/aster.png',
+    description: '外貌',
+    voice: '温柔女声',
+    persona: '主持',
+    gender: '女', published: true,
+    active: true,
+    faces,
+  })
+  assert.equal(store.roleDetail(roleId).faces.length, 21)
+  assert.throws(() => store.prepareLiveScenes(), /差分图片最多 19 张/)
+  assert.throws(() => store.roleTestConfig(roleId), /差分图片最多 19 张/)
+  store.saveRole(roleId, {
+    gender: '女', published: true,
+    active: true,
+    faces: faces.slice(0, 20).concat([{ name: '空图', image: '', opening: false }]),
+  })
+  assert.equal(store.prepareLiveScenes().scenes.length, 19)
+  assert.equal(store.roleTestConfig(roleId).scenes.length, 19)
+})
+
+test('saving tools guhwoo does not change the active role or official live config', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret',
+    hostName: 'ToolsHost',
+    image: 'https://example.com/tools.png',
+    description: '测试外貌',
+    voice: '测试声音',
+    persona: '测试人设',
+    ingestHost: '203.0.113.10',
+  })
+  const roleId = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(roleId, {
+    hostName: '豆包',
+    image: 'https://example.com/role.png',
+    description: '角色外貌',
+    voice: '角色声音',
+    persona: '角色人设',
+    gender: '女', published: true,
+    active: true,
+  })
+  store.saveGuhwoo({
+    apiKey: '',
+    hostName: 'ToolsHost2',
+    image: 'https://example.com/tools2.png',
+    description: '测试外貌2',
+    voice: '测试声音2',
+    persona: '测试人设2',
+    ingestHost: '203.0.113.10',
+  })
+  assert.equal(store.roleDetail(roleId).hostName, '豆包')
+  assert.equal(store.roleDetail(roleId).image, 'https://example.com/role.png')
+  assert.equal(store.loadOfficialGuhwoo().hostName, '豆包')
+  assert.equal(store.loadOfficialGuhwoo().image, 'https://example.com/role.png')
+  assert.equal(store.loadToolsGuhwoo().hostName, 'ToolsHost2')
+  assert.equal(store.loadToolsGuhwoo().image, 'https://example.com/tools2.png')
+  assert.equal(store.loadToolsGuhwoo().apiKey, 'gw_live_secret')
+  assert.equal(store.publicGuhwoo().hostName, '豆包')
+})
+
+test('saving a temporary live marks overlapped plans for that date only', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({
+    dataDir: path.join(root, 'data'),
+    projectRoot: root,
+    now: () => new Date('2026-12-21T01:00:00Z'),
+  })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret', image: 'https://example.com/a.png', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10',
+  })
+  const roleA = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(roleA, { hostName: '主播A', image: 'https://example.com/a.png', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true })
+  const roleC = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(roleC, { hostName: '主播C', image: 'https://example.com/c.png', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true })
+  store.saveSchedule({
+    enabled: false, startTime: '09:00', endTime: '22:00', timezone: 'Asia/Shanghai',
+    plans: [{ id: 'hosta', kind: 'weekly', roleId: roleA, weekdays: [1], startTime: '08:00', endTime: '10:00', enabled: true }],
+  })
+  assert.throws(
+    () => store.saveTempLive({ source: 'role', roleId: roleC, startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00' }),
+    (error) => error.status === 409 && error.message === '排期冲突' && error.conflicts[0].planId === 'hosta',
+  )
+  const saved = store.saveTempLive({
+    source: 'role', roleId: roleC, startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00', confirmConflicts: true,
+  })
+  assert.equal(saved.tempLive.roleId, roleC)
+  assert.deepEqual(saved.skipMarks, [{ planId: 'hosta', date: '2026-12-21' }])
+})
+
+test('each role keeps its own digital human config', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret', image: 'https://example.com/tools.png', description: '测试外貌', voice: '测试声音', persona: '测试人设', ingestHost: '203.0.113.10',
+  })
+  const roleA = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(roleA, {
+    hostName: '主播A',
+    image: 'https://example.com/a.png',
+    description: '外貌A',
+    voice: '声音A',
+    persona: '人设A',
+    aspectRatio: '9:16',
+    brain: 'hosted',
+    voiceSource: 'platform',
+    maxDurationSeconds: 120,
+    idleTimeoutSeconds: 30,
+    idlePrompt: '看镜头',
+    gender: '女', published: true,
+    active: true,
+  })
+  const roleB = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(roleB, {
+    hostName: '主播B',
+    image: 'https://example.com/b.png',
+    description: '外貌B',
+    voice: '声音B',
+    persona: '人设B',
+    aspectRatio: '16:9',
+    brain: 'none',
+    voiceSource: 'client',
+    maxDurationSeconds: 60,
+    idleTimeoutSeconds: 10,
+    idlePrompt: '挥手',
+    gender: '女', published: true,
+  })
+  store.saveRole(roleA, {
+    hostName: '主播A',
+    image: 'https://example.com/a.png',
+    description: '外貌A2',
+    voice: '声音A2',
+    persona: '人设A2',
+    aspectRatio: 'auto',
+    brain: 'hosted',
+    voiceSource: 'platform',
+    maxDurationSeconds: 180,
+    idleTimeoutSeconds: 40,
+    idlePrompt: '点头',
+    gender: '女', published: true,
+    active: true,
+  })
+  const detailB = store.roleDetail(roleB)
+  assert.equal(detailB.description, '外貌B')
+  assert.equal(detailB.voice, '声音B')
+  assert.equal(detailB.persona, '人设B')
+  assert.equal(detailB.aspectRatio, '16:9')
+  assert.equal(detailB.brain, 'none')
+  assert.equal(detailB.voiceSource, 'client')
+  assert.equal(detailB.maxDurationSeconds, 60)
+  assert.equal(detailB.idleTimeoutSeconds, 10)
+  assert.equal(detailB.idlePrompt, '挥手')
+  store.activateRole(roleA)
+  assert.equal(store.loadOfficialGuhwoo().hostName, '主播A')
+  assert.equal(store.loadOfficialGuhwoo().aspectRatio, 'auto')
+  assert.equal(store.loadOfficialGuhwoo().maxDurationSeconds, 180)
+  store.activateRole(roleB)
+  assert.equal(store.loadOfficialGuhwoo().hostName, '主播B')
+  assert.equal(store.loadOfficialGuhwoo().aspectRatio, '16:9')
+  assert.equal(store.loadOfficialGuhwoo().brain, 'none')
+  assert.equal(store.loadOfficialGuhwoo().voiceSource, 'client')
+  assert.equal(store.loadToolsGuhwoo().description, '测试外貌')
+})
+
+test('role voice stays separate from the opening line', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  const roleId = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(roleId, {
+    hostName: '琳',
+    image: 'https://example.com/lin.png',
+    description: '外貌',
+    persona: '主持',
+    voice: '温柔女声',
+    openingVoice: '坐吧。今晚想聊些什么？',
+    gender: '女', published: true,
+  })
+  const detail = store.roleDetail(roleId)
+  assert.equal(detail.voice, '温柔女声')
+  assert.equal(detail.openingVoice, '坐吧。今晚想聊些什么？')
+  store.saveRole(roleId, {
+    hostName: '琳',
+    openingVoice: '换一句开场白',
+    gender: '女', published: true,
+  })
+  assert.equal(store.roleDetail(roleId).voice, '温柔女声')
+  assert.equal(store.roleDetail(roleId).openingVoice, '换一句开场白')
+})
+
+test('copying a role does not share later face edits with the source', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret', image: 'https://example.com/tools.png', description: '测试外貌', voice: '测试声音', persona: '测试人设', ingestHost: '203.0.113.10',
+  })
+  const roleId = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(roleId, {
+    hostName: '主播A',
+    image: 'https://example.com/a.png',
+    description: '外貌',
+    voice: '声音',
+    persona: '人设',
+    faces: [{ name: '卧室', image: 'data:image/png;base64,aGVsbG8=', opening: true, targets: [], condition: '', maxRounds: '不限' }],
+    gender: '女', published: true,
+    active: true,
+  })
+  const copied = store.copyRole(roleId).roles.find((role) => role.name === '主播A 副本')
+  store.saveRole(roleId, {
+    hostName: '主播A',
+    image: 'https://example.com/a.png',
+    faces: [{ name: '厨房', image: 'data:image/png;base64,a2l0Y2hlbg==', opening: true, targets: [], condition: '', maxRounds: '不限' }],
+    gender: '女', published: true,
+    active: true,
+  })
+  assert.equal(store.roleDetail(roleId).faces[0].image, 'data:image/png;base64,a2l0Y2hlbg==')
+  assert.equal(store.roleDetail(copied.id).faces[0].image, 'data:image/png;base64,aGVsbG8=')
+  assert.equal(store.roleDetail(copied.id).aspectRatio, store.roleDetail(roleId).aspectRatio)
+})
+
+test('account keys keep official and test secrets separate', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const first = store.saveAccountKeys({ apiKey: 'gw_live_official', testApiKey: 'gw_live_testkey' })
+  assert.deepEqual(first, { apiKeyMask: '••••cial', testApiKeyMask: '••••tkey' })
+  assert.equal(store.loadGuhwoo().apiKey, 'gw_live_official')
+  assert.equal(store.adminAccountKeys().testApiKeyMask, '••••tkey')
+  assert.equal(JSON.stringify(store.adminAccountKeys()).includes('gw_live_'), false)
+  store.saveAccountKeys({ apiKey: '', testApiKey: '' })
+  assert.equal(store.loadGuhwoo().apiKey, 'gw_live_official')
+  assert.equal(store.loadGuhwoo().testApiKey, 'gw_live_testkey')
+  store.saveGuhwoo({
+    apiKey: 'gw_live_should_not_replace',
+    hostName: 'Dev',
+    image: 'https://example.com/tools.png',
+    description: '外貌',
+    voice: '声音',
+    persona: '人设',
+    ingestHost: '203.0.113.10',
+  })
+  assert.equal(store.loadToolsGuhwoo().apiKey, 'gw_live_official')
+  assert.equal(store.loadGuhwoo().testApiKey, 'gw_live_testkey')
+  assert.notEqual(store.loadGuhwoo().testStreamKey, store.loadGuhwoo().streamKey)
+})
+
+test('publishing a role requires male or female gender', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, {
+    hostName: '草稿',
+    image: 'https://example.com/draft.png',
+    description: '外貌',
+    voice: '声音',
+    persona: '人设',
+    published: false,
+  })
+  assert.equal(store.roleDetail(roleId).published, false)
+  assert.throws(() => store.saveRole(roleId, {
+    hostName: '草稿',
+    image: 'https://example.com/draft.png',
+    description: '外貌',
+    voice: '声音',
+    persona: '人设',
+    published: true,
+  }), /请选择性别/)
+  store.saveRole(roleId, {
+    hostName: '草稿',
+    image: 'https://example.com/draft.png',
+    description: '外貌',
+    voice: '声音',
+    persona: '人设',
+    gender: '女',
+    published: true,
+    active: true,
+  })
+  assert.equal(store.roleDetail(roleId).published, true)
+  assert.equal(store.roleDetail(roleId).gender, '女')
+  assert.equal(store.loadOfficialGuhwoo().gender, '女')
+})
+
+test('role test config uses the saved role and the test key', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_official', testApiKey: 'gw_live_testkey' })
+  store.saveGuhwoo({
+    hostName: 'Dev', image: 'https://example.com/tools.png', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10',
+  })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, {
+    hostName: '新角色',
+    image: 'https://example.com/new.jpg',
+    description: '外貌',
+    voice: '声音',
+    persona: '人设',
+    published: false,
+    faces: [{ name: '厨房', image: 'data:image/jpeg;base64,YQ==', opening: true }],
+  })
+  assert.throws(() => store.roleTestConfig(roleId), /请选择性别/)
+  store.saveRole(roleId, {
+    hostName: '新角色',
+    image: 'https://example.com/new.jpg',
+    description: '外貌',
+    voice: '声音',
+    persona: '人设',
+    gender: '男',
+    published: false,
+    faces: [{ name: '厨房', image: 'data:image/jpeg;base64,YQ==', opening: true }],
+  })
+  const config = store.roleTestConfig(roleId)
+  assert.equal(config.apiKey, 'gw_live_testkey')
+  assert.equal(config.image, 'data:image/jpeg;base64,YQ==')
+  assert.equal(config.hostName, '新角色')
+  assert.equal(config.gender, '男')
+  assert.equal(config.startImage, '')
+  assert.deepEqual(config.scenes.map((scene) => scene.description), [])
+  assert.notEqual(config.streamKey, store.loadGuhwoo().streamKey)
+  assert.equal(store.listRoles().roles.find((role) => role.active), undefined)
+  assert.throws(() => store.roleTestConfig('missing'), /请先保存角色/)
+  const bare = createConfigStore({ dataDir: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'live-')), 'data'), projectRoot: root })
+  assert.throws(() => bare.roleTestConfig(roleId), /请先在基础里保存测试 key/)
+})
+
+test('role faces keep every picture and a long switch condition', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const roleId = store.createRole().roles[0].id
+  const condition = '准备举杯'.repeat(20)
+  const faces = Array.from({ length: 13 }, (_, index) => ({
+    name: `差分${index + 1}`,
+    image: index === 0 ? 'data:image/png;base64,aGVsbG8=' : '',
+    opening: index === 0,
+    condition,
+  }))
+  store.saveRole(roleId, { hostName: 'Aster', published: false, faces })
+  const saved = store.roleDetail(roleId).faces
+  assert.equal(saved.length, 13)
+  assert.equal(saved[12].condition, condition)
+  assert.equal(saved[0].id, 'face1')
+  assert.equal(saved[12].id, 'face13')
+})
+
+test('saving a role keeps a stored face picture when the editor sends the picture address', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const roleId = store.createRole().roles[0].id
+  const picture = 'data:image/png;base64,aGVsbG8='
+  store.saveRole(roleId, {
+    hostName: 'Aster',
+    published: false,
+    faces: [{ name: '举杯微笑', image: picture, opening: true }],
+  })
+  const faceId = store.roleDetail(roleId).faces[0].id
+  store.saveRole(roleId, {
+    hostName: 'Aster',
+    published: false,
+    faces: [{ id: faceId, name: '举杯微笑', image: `/api/admin/roles/${roleId}/faces/${faceId}`, opening: true }],
+  })
+  assert.equal(store.roleDetail(roleId).faces[0].image, picture)
+  assert.equal(store.faceImage(roleId, faceId), picture)
+})
+
+test('live session queues keep every open id until that session is closed', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const dataDir = path.join(root, 'data')
+  fs.mkdirSync(dataDir, { recursive: true })
+  fs.writeFileSync(path.join(dataDir, 'liveSessions.json'), JSON.stringify({ official: 'sess_old', roleTest: '' }))
+  const store = createConfigStore({ dataDir, projectRoot: root })
+  assert.deepEqual(store.loadLiveSessions(), { official: ['sess_old'], roleTest: [] })
+  store.rememberLiveSession('official', 'sess_new')
+  store.rememberLiveSession('official', 'sess_new')
+  store.rememberLiveSession('roleTest', 'sess_test')
+  assert.deepEqual(store.loadLiveSessions(), { official: ['sess_old', 'sess_new'], roleTest: ['sess_test'] })
+  store.forgetLiveSession('official', 'sess_old')
+  assert.deepEqual(store.loadLiveSessions(), { official: ['sess_new'], roleTest: ['sess_test'] })
+})
+
+test('saving a role uses the opening face as the character picture', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const created = store.createRole().roles[0]
+  assert.equal(store.roleDetail(created.id).faces.length, 1)
+  assert.equal(store.roleDetail(created.id).faces[0].name, '差分1')
+  assert.equal(store.roleDetail(created.id).faces[0].opening, true)
+  const first = 'data:image/png;base64,aGVsbG8='
+  const second = 'data:image/jpeg;base64,YQ=='
+  store.saveRole(created.id, {
+    hostName: '豆包',
+    published: false,
+    faces: [
+      { name: '举杯微笑', image: first, opening: false },
+      { name: '扑克牌', image: second, opening: true },
+    ],
+  })
+  const detail = store.roleDetail(created.id)
+  assert.equal(detail.image, second)
+  assert.equal(detail.faces[0].name, '举杯微笑')
+  assert.equal(detail.faces[0].opening, false)
+  assert.equal(detail.faces[1].name, '扑克牌')
+  assert.equal(detail.faces[1].opening, true)
+  assert.equal(store.listRoles().roles[0].image, `/api/admin/roles/${created.id}/faces/${detail.faces[1].id}`)
+  assert.throws(() => store.saveRole(created.id, {
+    hostName: '豆包',
+    published: false,
+    faces: [
+      { name: '举杯微笑', image: first, opening: false },
+      { name: '空开场', image: '', opening: true },
+    ],
+  }), /开场差分还没有图片/)
+})
+
+test('opening an old role copies the previous cover onto an empty first face', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const dataDir = path.join(root, 'data')
+  fs.mkdirSync(dataDir, { recursive: true })
+  fs.writeFileSync(path.join(dataDir, 'roles.json'), JSON.stringify({
+    activeId: 'roleold',
+    roles: [{
+      id: 'roleold',
+      hostName: '旧角色',
+      image: 'https://example.com/old.png',
+      description: '外貌',
+      voice: '声音',
+      persona: '人设',
+      published: true,
+      faces: [],
+    }],
+  }))
+  const store = createConfigStore({ dataDir, projectRoot: root })
+  const detail = store.roleDetail('roleold')
+  assert.equal(detail.faces[0].image, 'https://example.com/old.png')
+  assert.equal(detail.image, 'https://example.com/old.png')
+  store.saveRole('roleold', {
+    hostName: '旧角色',
+    published: true,
+    gender: '女',
+    faces: [
+      { id: detail.faces[0].id, name: '角色图·开场画面', image: 'https://example.com/old.png', opening: true },
+      { name: '厨房', image: 'data:image/jpeg;base64,YQ==', opening: false },
+    ],
+  })
+  assert.equal(store.roleDetail('roleold').faces[0].image, 'https://example.com/old.png')
+  assert.throws(() => store.saveRole('roleold', {
+    hostName: '旧角色',
+    published: false,
+    faces: [
+      { id: detail.faces[0].id, name: '角色图·开场画面', image: 'https://example.com/old.png', opening: true },
+      { name: '新图床', image: 'https://example.com/new-face.jpg', opening: false },
+    ],
+  }), /faces/)
+})
+
+test('face targets save as ids and rewrite old names', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, {
+    hostName: 'Aster',
+    published: false,
+    faces: [
+      { name: '坐下', image: 'data:image/png;base64,aGVsbG8=', opening: true, targets: ['站起来'] },
+      { name: '站起来', image: 'data:image/png;base64,aGVsbG8=', opening: false, targets: ['坐下', '没有这张'] },
+    ],
+  })
+  const saved = store.roleDetail(roleId).faces
+  assert.deepEqual(saved[0].targets, ['face2'])
+  assert.deepEqual(saved[1].targets, ['face1'])
+})
+
+test('saved empty face targets stay empty', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, {
+    hostName: 'Aster',
+    published: false,
+    faces: [
+      { name: '坐下', image: 'data:image/png;base64,aGVsbG8=', opening: true, targets: [] },
+      { name: '站起来', image: 'data:image/png;base64,aGVsbG8=', opening: false, targets: [] },
+    ],
+  })
+  store.saveRole(roleId, {
+    hostName: 'Aster',
+    published: false,
+    faces: store.roleDetail(roleId).faces,
+  })
+  assert.deepEqual(store.roleDetail(roleId).faces.map((face) => face.targets), [[], []])
+})
+
+test('role stores auto switch cooldown and rejects a long face condition', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, {
+    hostName: 'Aster',
+    published: true,
+    active: true,
+    gender: '女',
+    description: '外貌',
+    voice: '声音',
+    persona: '人设',
+    autoSwitchCooldown: 5,
+    faces: [{ name: '坐下', image: 'data:image/png;base64,aGVsbG8=', opening: true }],
+  })
+  assert.equal(store.roleDetail(roleId).autoSwitchCooldown, 5)
+  assert.equal(store.liveFaceRules().autoSwitchCooldown, 5)
+  assert.throws(() => store.saveRole(roleId, {
+    hostName: 'Aster',
+    published: false,
+    faces: [{ name: '坐下', image: 'data:image/png;base64,aGVsbG8=', opening: true, condition: '条'.repeat(81) }],
+  }), /faces/)
+})
+
+test('publishing a role without a character picture is refused', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, { hostName: '草稿', published: false, faces: [{ name: '差分1', image: '', opening: true }] })
+  assert.equal(store.roleDetail(roleId).image, '')
+  assert.throws(() => store.saveRole(roleId, {
+    hostName: '草稿',
+    gender: '女',
+    published: true,
+    faces: [{ name: '差分1', image: '', opening: true }],
+  }), /请填写形象图片/)
+})
+
+test('face stay rounds accept blank and any positive integer', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, {
+    hostName: '豆包',
+    published: false,
+    faces: [{ name: '差分1', image: 'data:image/png;base64,aGVsbG8=', opening: true, maxRounds: '' }],
+  })
+  assert.equal(store.roleDetail(roleId).faces[0].maxRounds, '不限')
+  store.saveRole(roleId, {
+    hostName: '豆包',
+    published: false,
+    faces: [{ name: '差分1', image: 'data:image/png;base64,aGVsbG8=', opening: true, maxRounds: '5' }],
+  })
+  assert.equal(store.roleDetail(roleId).faces[0].maxRounds, '5')
+  store.saveRole(roleId, {
+    hostName: '豆包',
+    published: false,
+    faces: [{ name: '差分1', image: 'data:image/png;base64,aGVsbG8=', opening: true, maxRounds: '20' }],
+  })
+  assert.equal(store.roleDetail(roleId).faces[0].maxRounds, '20')
+  for (const maxRounds of ['0', '-1', '1.5', 'abc']) {
+    assert.throws(() => store.saveRole(roleId, {
+      hostName: '豆包',
+      published: false,
+      faces: [{ name: '差分1', image: 'data:image/png;base64,aGVsbG8=', opening: true, maxRounds }],
+    }), /faces/)
+  }
+})
+
+test('tms defaults stay disabled and hide the secret key', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  assert.deepEqual(store.adminTms(), {
+    enabled: false,
+    secretId: '',
+    secretKeyMask: null,
+    bizType: '',
+    region: 'ap-guangzhou',
+  })
+  assert.equal(store.tmsReady(), false)
+})
+
+test('tms save keeps the previous secret key when the input is blank', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const saved = store.saveTms({
+    enabled: true,
+    secretId: 'AKIDexample',
+    secretKey: 'tencent-secret-key',
+    bizType: 'live_chat',
+    region: '',
+  })
+  assert.equal(saved.secretKeyMask, '••••-key')
+  assert.equal('secretKey' in saved, false)
+  assert.equal(saved.region, 'ap-guangzhou')
+  assert.equal(store.tmsReady(), true)
+  store.saveTms({ enabled: true, secretId: 'AKIDexample', secretKey: '', bizType: 'live_chat', region: 'ap-shanghai' })
+  assert.equal(store.loadTms().secretKey, 'tencent-secret-key')
+  assert.equal(store.adminTms().region, 'ap-shanghai')
+})
+
+test('tms cannot enable without secret id, secret key and biz type', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  assert.throws(() => store.saveTms({ enabled: true, secretId: '', secretKey: 'k', bizType: 'live_chat' }), /请填写 SecretId/)
+  assert.throws(() => store.saveTms({ enabled: true, secretId: 'AKIDexample', secretKey: '', bizType: 'live_chat' }), /请填写 SecretKey/)
+  assert.throws(() => store.saveTms({ enabled: true, secretId: 'AKIDexample', secretKey: 'k', bizType: '' }), /请填写 BizType/)
+  store.saveTms({ enabled: false, secretId: 'AKIDexample', secretKey: 'tencent-secret-key', bizType: 'live_chat' })
+  assert.equal(store.tmsReady(), false)
+  assert.equal(store.loadTms().secretKey, 'tencent-secret-key')
 })

@@ -35,11 +35,9 @@
           <p id="replay-empty" class="mask">暂无可预览回放</p>
           <div id="replay-list"></div>
         </section>
-        <button id="login" type="button">登录</button>
         <button id="logout" type="button" hidden>退出登录</button>
-        <button id="preview-live" type="button">查看开播界面</button>
       </section>
-      <section id="studio" hidden>
+      <section id="studio" class="watch-studio" hidden>
         <div class="stage" id="stage" data-aspect="9:16">
           <video id="video" autoplay muted playsinline></video>
           <p id="player" class="row viewer visually-hidden" hidden><img id="avatar" class="avatar" alt="" hidden /><span id="name"></span></p>
@@ -50,7 +48,7 @@
               <span id="audience-count"></span>
             </button>
           </header>
-          <p id="gate" class="lead">未登录可以看公屏，登录后才能发言。</p>
+          <p id="gate" class="lead watch-gate">未登录可以看公屏，登录后才能发言。</p>
           <div id="audience-list" class="audience-list" hidden>
             <div class="audience-sheet-head">
               <p>在线观众</p>
@@ -74,55 +72,80 @@
           <button id="unmute" type="button" class="unmute" hidden>打开声音</button>
           <div id="caption" class="caption" hidden>
             <p id="caption-context" class="caption-context" hidden></p>
-            <p id="caption-say" class="caption-say"><strong id="caption-host"></strong><span id="caption-body"></span></p>
+            <p id="caption-say" class="caption-say"><strong id="caption-host" class="caption-host"></strong><span id="caption-body"></span></p>
           </div>
-          <p id="status"></p>
+          <p id="status" class="watch-status"></p>
           <div class="dock">
-            <p class="row wallet-row"><span id="wallet" hidden><span id="balance"></span></span><button id="recharge" type="button">充值</button></p>
-            <p id="gifts-status" class="mask" hidden>商品暂时无法加载</p>
+            <p class="row wallet-row"><span id="wallet" hidden><span id="balance"></span></span><button id="recharge" type="button" class="recharge-button">充值</button></p>
+            <p id="gifts-status" class="mask gifts-status" hidden>商品暂时无法加载</p>
             <div id="gifts" class="gifts" aria-label="礼物"></div>
-            <div class="danmaku-row">
+            <div class="danmaku-row is-collapsed">
               <div class="danmaku-bar">
                 <div id="danmaku-track" class="danmaku-track" aria-label="弹幕"></div>
               </div>
-              <button id="danmaku-sc" type="button" class="danmaku-sc" aria-expanded="true" aria-label="收起弹幕">SC&gt;</button>
+              <button id="danmaku-sc" type="button" class="danmaku-sc" aria-expanded="false" aria-label="展开弹幕">&lt;SC</button>
             </div>
             <div id="danmaku-detail" class="danmaku-detail" hidden>
               <p id="danmaku-detail-meta"></p>
-              <p id="danmaku-detail-text"></p>
+              <p id="danmaku-detail-text" class="danmaku-detail-text"></p>
             </div>
-            <div id="screen" class="screen"><ul id="screen-list"></ul></div>
-            <form id="chat">
-              <p id="tier-picked" class="tier-picked" hidden><button id="change-tier" type="button">换档</button></p>
+            <div id="screen" class="screen"><ul id="screen-list" class="screen-list"></ul></div>
+            <button id="report-chip" type="button" class="report-chip" hidden>举报</button>
+            <form id="chat" class="watch-chat">
+              <p id="tier-picked" class="tier-picked" hidden><button id="change-tier" type="button" class="change-tier">换档</button></p>
               <button id="sc" type="button" class="sc-button" aria-expanded="false">我的</button>
               <label class="composer"><span class="visually-hidden">公屏</span><input name="text" maxlength="200" placeholder="请先登录后再发言" disabled /></label>
               <div class="send-gifts" aria-hidden="true"><span>🌹</span><span>❤️</span><span>🎂</span><span>🌹</span></div>
               <div class="send-stack">
-                <button id="send" type="submit">选档</button>
+                <button id="send" type="submit" class="send-button">选档</button>
                 <span id="send-price" class="send-price" hidden></span>
               </div>
               <p id="error" class="error"></p>
             </form>
+            <div id="login-dialog" class="login-dialog" hidden>
+              <div class="login-card" role="dialog" aria-modal="true" aria-labelledby="login-title">
+                <p id="login-title" class="login-title">请先登录</p>
+                <p class="login-detail">登录后才能发言、选档和查看我的 SC。</p>
+                <p id="login-dialog-error" class="error"></p>
+                <div class="login-actions">
+                  <button id="login-cancel" type="button" class="login-cancel">取消</button>
+                  <button id="login-go" type="button" class="login-go">登录</button>
+                </div>
+              </div>
+            </div>
             <div id="charge-confirm" class="charge-confirm" hidden>
               <div class="charge-card" role="dialog" aria-modal="true" aria-labelledby="charge-title">
-                <p id="charge-title"></p>
-                <p id="charge-detail"></p>
+                <p id="charge-title" class="charge-title"></p>
+                <p id="charge-detail" class="charge-detail"></p>
                 <label class="charge-skip"><input id="charge-skip" type="checkbox" /> 本次直播不再提示</label>
                 <div class="charge-actions">
-                  <button id="charge-cancel" type="button">取消</button>
-                  <button id="charge-ok" type="button">确认并发送</button>
+                  <button id="charge-cancel" type="button" class="charge-cancel">取消</button>
+                  <button id="charge-ok" type="button" class="charge-ok">确认并发送</button>
                 </div>
               </div>
             </div>
             <div id="sc-sheet" class="sc-sheet" hidden>
               <div class="audience-sheet-head">
                 <p>我的 SC</p>
-                <button id="sc-close" type="button" aria-label="关闭">×</button>
+                <button id="sc-close" type="button" class="sc-close" aria-label="关闭">×</button>
               </div>
               <div id="mine-list" class="mine-list"></div>
               <p id="mine-empty" class="mine-empty">还没有发送弹幕</p>
             </div>
           </div>
+          <div id="report-sheet" class="report-sheet" hidden>
+            <div class="report-head">
+              <p id="report-title">举报弹幕</p>
+              <button id="report-close" type="button" aria-label="关闭">×</button>
+            </div>
+            <p class="report-label">被举报弹幕</p>
+            <p id="report-target" class="report-target"></p>
+            <label class="report-label" for="report-reason">举报理由</label>
+            <textarea id="report-reason" maxlength="200" placeholder="这条弹幕包含违规内容。"></textarea>
+            <p id="report-error" class="error"></p>
+            <button id="report-submit" type="button" class="report-submit">提交举报</button>
+          </div>
+          <p id="report-toast" class="report-toast" hidden>✓ 举报已提交</p>
           <div id="tier-sheet" class="tier-sheet" hidden>
             <div class="tier-head">
               <p>选择弹幕档位</p>
@@ -135,7 +158,32 @@
           </div>
         </div>
       </section>
+      <div id="kick-dialog" class="kick-dialog" hidden>
+        <div class="login-card" role="dialog" aria-modal="true" aria-labelledby="kick-title">
+          <p id="kick-title" class="login-title">再其他端登陆了</p>
+          <div class="login-actions">
+            <button id="kick-ok" type="button" class="login-go">确定</button>
+          </div>
+        </div>
+      </div>
     </main>
+    <script>
+      fetch('/api/live').then((response) => response.json()).then((body) => {
+        const boot = document.querySelector('#boot')
+        if (!boot || boot.hidden) return
+        const onAir = body.status === 'live' || body.status === 'starting'
+        boot.hidden = true
+        const lobby = document.querySelector('#lobby')
+        const studio = document.querySelector('#studio')
+        if (lobby) lobby.hidden = onAir
+        if (studio) studio.hidden = !onAir
+        document.body.classList.toggle('is-resting', !onAir)
+        const host = document.querySelector('#host-name')
+        if (host && body.hostName) host.textContent = body.hostName
+        const stage = document.querySelector('#stage')
+        if (stage) stage.dataset.aspect = body.aspectRatio === '16:9' ? '16:9' : '9:16'
+      }).catch(() => {})
+    </script>
     <script type="module" src="/src/watch.ts"></script>
   </body>
 </html>

@@ -1,15 +1,21 @@
 export function api(base, tokenReader, fetchImpl = fetch) {
   async function request(pathname, options = {}) {
+    const raw = typeof Blob !== 'undefined' && options.body instanceof Blob
     const response = await fetchImpl(base + pathname, {
       ...options,
       headers: {
         authorization: `Bearer ${tokenReader()}`,
-        'content-type': 'application/json',
+        ...(raw ? {} : { 'content-type': 'application/json' }),
         ...(options.headers || {}),
       },
     })
     const body = await response.json().catch(() => ({}))
-    if (!response.ok) throw new Error(body.error || String(response.status))
+    if (!response.ok) {
+      const error = new Error(body.error || String(response.status))
+      error.status = response.status
+      if (body.conflicts) error.conflicts = body.conflicts
+      throw error
+    }
     return body
   }
   return {
@@ -17,6 +23,12 @@ export function api(base, tokenReader, fetchImpl = fetch) {
     showRecording: (id, shown) => request(`/api/admin/recordings/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ shown }) }),
     setRecordingTitle: (id, title) => request(`/api/admin/recordings/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ title }) }),
     deleteRecording: (id) => request(`/api/admin/recordings/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    roleRecordings: (roleId) => request(`/api/admin/roles/${encodeURIComponent(roleId)}/recordings`),
+    uploadRoleRecording: (roleId, file) => request(`/api/admin/roles/${encodeURIComponent(roleId)}/recordings`, {
+      method: 'POST',
+      headers: { 'content-type': file.type || 'application/octet-stream', 'x-filename': encodeURIComponent(file.name) },
+      body: file,
+    }),
     getSchedule: () => request('/api/admin/schedule'),
     saveSchedule: (value) => request('/api/admin/schedule', { method: 'PUT', body: JSON.stringify(value) }),
     getProducts: () => request('/api/admin/products'),
@@ -26,15 +38,27 @@ export function api(base, tokenReader, fetchImpl = fetch) {
     getRoles: () => request('/api/admin/roles'),
     createRole: () => request('/api/admin/roles', { method: 'POST' }),
     copyRole: (id) => request(`/api/admin/roles/${encodeURIComponent(id)}/copy`, { method: 'POST' }),
+    activateRole: (id) => request(`/api/admin/roles/${encodeURIComponent(id)}/activate`, { method: 'POST' }),
     deleteRole: (id) => request(`/api/admin/roles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     getRole: (id) => request(`/api/admin/roles/${encodeURIComponent(id)}`),
     saveRole: (id, value) => request(`/api/admin/roles/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(value) }),
+    accountKeys: () => request('/api/admin/account-keys'),
+    saveAccountKeys: (value) => request('/api/admin/account-keys', { method: 'PUT', body: JSON.stringify(value) }),
+    getTms: () => request('/api/admin/tms'),
+    saveTms: (value) => request('/api/admin/tms', { method: 'PUT', body: JSON.stringify(value) }),
     getGuhwoo: () => request('/api/admin/config'),
     saveGuhwoo: (value) => request('/api/admin/config', { method: 'PUT', body: JSON.stringify(value) }),
     voices: () => request('/api/admin/voices'),
     liveAdmin: () => request('/api/admin/live'),
+    previewTempLive: (value) => request('/api/admin/temp-live/preview', { method: 'POST', body: JSON.stringify(value) }),
+    saveTempLive: (value) => request('/api/admin/temp-live', { method: 'POST', body: JSON.stringify(value) }),
     startLive: () => request('/api/live', { method: 'POST' }),
     stopLive: () => request('/api/live', { method: 'DELETE' }),
+    unlockLives: () => request('/api/admin/live-sessions/unlock', { method: 'POST' }),
     controlLive: (value) => request('/api/live/control', { method: 'POST', body: JSON.stringify(value) }),
+    roleTest: () => request('/api/admin/role-test'),
+    startRoleTest: (roleId) => request('/api/admin/role-test', { method: 'POST', body: JSON.stringify({ roleId }) }),
+    stopRoleTest: () => request('/api/admin/role-test', { method: 'DELETE' }),
+    sendRoleTestChat: (value) => request('/api/admin/role-test/chat', { method: 'POST', body: JSON.stringify(value) }),
   }
 }

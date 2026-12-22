@@ -6,6 +6,7 @@ import path from 'node:path'
 import { createRecordingCatalog } from '../src/recordingCatalog.js'
 import { createApp, listen } from '../src/http.js'
 import { createConfigStore } from '../src/configStore.js'
+import { fileURLToPath } from 'node:url'
 
 function catalogWithFile() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
@@ -21,29 +22,29 @@ test('a recording stays out of the replay area until it is shown, and delete rem
   const { catalog, file } = catalogWithFile()
   const id = 'live/room/1700000000000.flv'
   assert.equal(catalog.list()[0].shown, false)
-  assert.equal(catalog.fileForPublic(id), null)
-  assert.equal(catalog.publicReplays().length, 0)
+  assert.equal(catalog.fileForPublic(id, 'roleA'), null)
+  assert.equal(catalog.publicReplays('roleA').length, 0)
   catalog.setShown(id, true)
   assert.equal(catalog.list()[0].shown, true)
-  assert.equal(catalog.fileForPublic(id), path.resolve(file))
-  assert.equal(catalog.publicReplays()[0].url, `/media/recordings/${encodeURIComponent(id)}`)
+  assert.equal(catalog.fileForPublic(id, 'roleA'), null)
+  assert.equal(catalog.publicReplays('roleA').length, 0)
   catalog.setShown(id, false)
-  assert.equal(catalog.fileForPublic('../secret.flv'), null)
+  assert.equal(catalog.fileForPublic('../secret.flv', 'roleA'), null)
   catalog.setTitle(id, '  午夜酒馆开场  ')
   assert.equal(catalog.list()[0].title, '午夜酒馆开场')
   catalog.setShown(id, true)
-  assert.equal(catalog.publicReplays()[0].title, '午夜酒馆开场')
+  assert.equal(catalog.list()[0].title, '午夜酒馆开场')
   catalog.setShown(id, false)
   catalog.setShown(id, true)
-  assert.equal(catalog.publicReplays()[0].title, '午夜酒馆开场')
+  assert.equal(catalog.list()[0].shown, true)
   assert.throws(() => catalog.setTitle(id, '超'.repeat(33)), /32/)
   catalog.remove(id)
   assert.equal(fs.existsSync(file), false)
   assert.equal(catalog.list().length, 0)
-  assert.equal(catalog.fileForPublic(id), null)
+  assert.equal(catalog.fileForPublic(id, 'roleA'), null)
 })
 
-test('recording routes require the admin token and the public file follows the replay switch', async () => {
+test('recording routes open without a token and the public file follows the replay switch', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
   const recordDir = path.join(root, 'recordings')
   const id = 'live/room/1700000000000.flv'
@@ -59,7 +60,7 @@ test('recording routes require the admin token and the public file follows the r
     room: { getState: () => ({ status: 'idle', sessionId: null, playbackUrl: null }) },
     voices: async () => [],
   }))
-  assert.equal((await fetch(base + '/api/admin/recordings')).status, 401)
+  assert.equal((await fetch(base + '/api/admin/recordings')).status, 200)
   const hidden = await fetch(base + `/media/recordings/${encodeURIComponent(id)}`)
   assert.equal(hidden.status, 404)
   const shown = await fetch(base + `/api/admin/recordings/${encodeURIComponent(id)}`, {
@@ -68,32 +69,79 @@ test('recording routes require the admin token and the public file follows the r
     body: JSON.stringify({ shown: true }),
   })
   assert.equal(shown.status, 200)
-  assert.equal((await shown.json()).recordings[0].shown, true)
   const live = await (await fetch(base + '/api/live')).json()
-  assert.equal(live.replays[0].url, `/media/recordings/${encodeURIComponent(id)}`)
-  assert.equal(live.replays[0].title, '')
+  assert.equal(live.replays.length, 0)
   const titled = await fetch(base + `/api/admin/recordings/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
     body: JSON.stringify({ title: '旅客的故事' }),
   })
   assert.equal(titled.status, 200)
-  assert.equal((await titled.json()).recordings[0].title, '旅客的故事')
-  assert.equal((await (await fetch(base + '/api/live')).json()).replays[0].title, '旅客的故事')
-  const file = await fetch(base + live.replays[0].url)
-  assert.equal(file.status, 200)
-  assert.equal(file.headers.get('accept-ranges'), 'bytes')
-  assert.equal(await file.text(), 'flv-bytes')
-  const partial = await fetch(base + live.replays[0].url, { headers: { range: 'bytes=0-3' } })
-  assert.equal(partial.status, 206)
-  assert.equal(partial.headers.get('content-range'), 'bytes 0-3/9')
-  assert.equal(await partial.text(), 'flv-')
+  const library = await titled.json()
+  const titledItem = (library.groups || []).flatMap((group) => group.recordings || []).find((item) => item.id === id)
+    || (library.recordings || []).find((item) => item.id === id)
+  assert.equal(titledItem.title, '旅客的故事')
+  assert.equal((await (await fetch(base + '/api/live')).json()).replays.length, 0)
   const removed = await fetch(base + `/api/admin/recordings/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: { authorization: 'Bearer secret' },
   })
   assert.equal(removed.status, 200)
-  assert.deepEqual((await removed.json()).recordings, [])
+})
+
+test('admin library groups role files and viewers only see the active role shown clips', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
+  const recordDir = path.join(root, 'recordings')
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const role = store.createRole().roles[0]
+  store.saveRole(role.id, {
+    hostName: '豆包',
+    image: 'https://example.com/a.png',
+    description: '外貌',
+    voice: '声音',
+    persona: '人设',
+    gender: '女',
+    published: true,
+  })
+  store.activateRole(role.id)
+  const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
+  catalog.upload(role.id, { filename: '开场.mp4', bytes: Buffer.from('mp4-bytes') })
+  const id = catalog.listRole(role.id)[0].id
+  const base = await listen(createApp({
+    store,
+    catalog,
+    adminToken: 'secret',
+    allowedOrigins: ['http://localhost:5173'],
+    room: { getState: () => ({ status: 'idle', sessionId: null, playbackUrl: null }) },
+    voices: async () => [],
+  }))
+  const library = await (await fetch(base + '/api/admin/recordings')).json()
+  assert.equal(library.groups[0].recordings[0].id, id)
+  assert.equal((await (await fetch(base + '/api/live')).json()).replays.length, 0)
+  await fetch(base + `/api/admin/recordings/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
+    body: JSON.stringify({ shown: true }),
+  })
+  const live = await (await fetch(base + '/api/live')).json()
+  assert.equal(live.replays[0].kind, 'file')
+  const file = await fetch(base + live.replays[0].url)
+  assert.equal(file.status, 200)
+  assert.equal(file.headers.get('accept-ranges'), 'bytes')
+  assert.equal(await file.text(), 'mp4-bytes')
+  const partial = await fetch(base + live.replays[0].url, { headers: { range: 'bytes=0-3' } })
+  assert.equal(partial.status, 206)
+  assert.equal(partial.headers.get('content-range'), 'bytes 0-3/9')
+  assert.equal(await partial.text(), 'mp4-')
+  const adminFile = await fetch(base + `/api/admin/recordings/file/${encodeURIComponent(id)}`)
+  assert.equal(adminFile.status, 200)
+  const uploaded = await fetch(base + `/api/admin/roles/${encodeURIComponent(role.id)}/recordings`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer secret', 'content-type': 'video/mp4', 'x-filename': encodeURIComponent('第二段.mp4') },
+    body: Buffer.from('more-bytes'),
+  })
+  assert.equal(uploaded.status, 200)
+  assert.equal((await uploaded.json()).recordings.length, 2)
 })
 
 test('replay duration is the last FLV tag timestamp', () => {
@@ -108,4 +156,111 @@ test('replay duration is the last FLV tag timestamp', () => {
   prev.writeUInt32BE(tag.length, 0)
   fs.writeFileSync(file, Buffer.concat([header, tag, prev]))
   assert.equal(catalog.list()[0].seconds, 1)
+})
+
+test('role folders list separately from leftover live files, and public playback needs the current role', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
+  const recordDir = path.join(root, 'recordings')
+  const leftover = path.join(recordDir, 'live', 'room', '1700000000000.flv')
+  const roleFile = path.join(recordDir, 'roles', 'roleA', '1700000001000.flv')
+  fs.mkdirSync(path.dirname(leftover), { recursive: true })
+  fs.mkdirSync(path.dirname(roleFile), { recursive: true })
+  fs.writeFileSync(leftover, 'flv')
+  fs.writeFileSync(roleFile, 'flv')
+  const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
+  const library = catalog.library([{ id: 'roleA', name: '豆包' }])
+  assert.equal(library.groups[0].name, '豆包')
+  assert.equal(library.groups[0].recordings[0].id, 'roles/roleA/1700000001000.flv')
+  assert.equal(library.groups[0].recordings[0].shown, false)
+  assert.equal(library.groups[1].name, '未分类')
+  assert.equal(library.groups[1].recordings[0].id, 'live/room/1700000000000.flv')
+  catalog.setShown('roles/roleA/1700000001000.flv', true)
+  catalog.setTitle('roles/roleA/1700000001000.flv', '开场')
+  assert.equal(catalog.publicReplays('roleA')[0].title, '开场')
+  assert.equal(catalog.publicReplays('roleB').length, 0)
+  assert.equal(catalog.fileForPublic('roles/roleA/1700000001000.flv', 'roleB'), null)
+  assert.equal(catalog.fileForAdmin('roles/roleA/1700000001000.flv'), path.resolve(roleFile))
+  const deleted = catalog.library([])
+  assert.equal(deleted.groups.some((group) => group.name === '已删除角色'), true)
+})
+
+test('finished live files move into the role folder and stay uncategorized when the move fails', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
+  const recordDir = path.join(root, 'recordings')
+  const source = path.join(recordDir, 'live', 'room', '1700000002000.flv')
+  fs.mkdirSync(path.dirname(source), { recursive: true })
+  fs.writeFileSync(source, 'flv-bytes')
+  const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
+  catalog.archiveFinished({ streamKey: 'room', roleId: 'roleA' })
+  assert.equal(fs.existsSync(source), false)
+  assert.equal(fs.existsSync(path.join(recordDir, 'roles', 'roleA', '1700000002000.flv')), true)
+  assert.equal(catalog.listRole('roleA')[0].shown, false)
+  assert.equal(catalog.listRole('roleA')[0].source, 'record')
+
+  const stuck = path.join(recordDir, 'live', 'room', '1700000003000.flv')
+  fs.writeFileSync(stuck, 'flv-bytes')
+  fs.mkdirSync(path.join(recordDir, 'roles', 'roleB'), { recursive: true })
+  fs.writeFileSync(path.join(recordDir, 'roles', 'roleB', '1700000003000.flv'), 'taken')
+  catalog.archiveFinished({ streamKey: 'room', roleId: 'roleB' })
+  assert.equal(fs.existsSync(stuck), true)
+  assert.equal(catalog.library([]).groups.find((group) => group.kind === 'uncategorized').recordings.some((item) => item.id === 'live/room/1700000003000.flv'), true)
+})
+
+test('archive leaves earlier live files uncategorized', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
+  const recordDir = path.join(root, 'recordings')
+  const leftover = path.join(recordDir, 'live', 'room', '1700000000000.flv')
+  const current = path.join(recordDir, 'live', 'room', '1700000002000.flv')
+  fs.mkdirSync(path.dirname(leftover), { recursive: true })
+  fs.writeFileSync(leftover, 'old-flv')
+  fs.writeFileSync(current, 'new-flv')
+  const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
+  catalog.setTitle('live/room/1700000000000.flv', '午夜酒馆开场')
+  catalog.setShown('live/room/1700000000000.flv', true)
+  catalog.archiveFinished({ streamKey: 'room', roleId: 'roleA', since: 1700000001000 })
+  assert.equal(fs.existsSync(leftover), true)
+  assert.equal(fs.existsSync(current), false)
+  assert.equal(fs.existsSync(path.join(recordDir, 'roles', 'roleA', '1700000002000.flv')), true)
+  const old = catalog.list().find((item) => item.id === 'live/room/1700000000000.flv')
+  assert.equal(old.group, 'uncategorized')
+  assert.equal(old.title, '午夜酒馆开场')
+  assert.equal(old.shown, true)
+})
+
+test('manual upload lands in the role folder and stays hidden', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
+  const recordDir = path.join(root, 'recordings')
+  const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
+  const saved = catalog.upload('roleA', { filename: '开场.mp4', bytes: Buffer.from('mp4-bytes') })
+  assert.equal(saved.source, 'upload')
+  assert.equal(saved.shown, false)
+  assert.match(saved.id, /^roles\/roleA\/\d+\.mp4$/)
+  assert.equal(catalog.publicReplays('roleA').length, 0)
+  assert.throws(() => catalog.upload('roleA', { filename: 'note.txt', bytes: Buffer.from('x') }), /mp4/)
+  assert.throws(() => catalog.upload('roleA', { filename: 'big.mp4', bytes: Buffer.alloc(200 * 1024 * 1024 + 1) }), /200MB/)
+})
+
+test('mp4 recordings report duration from the file', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
+  const recordDir = path.join(root, 'recordings')
+  const source = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../data/recordings/roles/8614ac56429b/1797846364618.mp4')
+  const dest = path.join(recordDir, 'roles', 'roleA', '1700000001000.mp4')
+  fs.mkdirSync(path.dirname(dest), { recursive: true })
+  fs.copyFileSync(source, dest)
+  const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
+  assert.equal(catalog.listRole('roleA')[0].seconds, 17)
+})
+
+test('listing one role only reads that role folder', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
+  const recordDir = path.join(root, 'recordings')
+  const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
+  catalog.upload('roleA', { filename: 'a.mp4', bytes: Buffer.from('a') })
+  catalog.upload('roleB', { filename: 'b.mp4', bytes: Buffer.from('b') })
+  const leftover = path.join(recordDir, 'live', 'room', '1700000000000.flv')
+  fs.mkdirSync(path.dirname(leftover), { recursive: true })
+  fs.writeFileSync(leftover, 'flv')
+  const listed = catalog.listRole('roleA')
+  assert.equal(listed.length, 1)
+  assert.equal(listed[0].roleId, 'roleA')
 })

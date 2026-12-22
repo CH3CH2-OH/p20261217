@@ -140,6 +140,8 @@ test('uses the sent price and falls back to one catalog price', () => {
   assert.equal(danmakuPrice(undefined, [10]), 10)
   assert.equal(danmakuPrice(undefined, [10, 20]), 0)
   assert.equal(danmakuPrice(-1, [8]), 8)
+  assert.equal(danmakuPrice(1.5, [10]), 1.5)
+  assert.equal(danmakuPrice(undefined, [1.5]), 1.5)
 })
 
 test('remaining time follows the original send time', () => {
@@ -154,7 +156,7 @@ test('selected sc copy names the tier, the switch chip, and the charge', () => {
   assert.deepEqual(tierChoiceCopy({ tone: 'green', price: 100 }), {
     chip: 'SC 绿色 · 换档',
     title: '确认发送绿色 SC?',
-    detail: '本条扣除 100 KK 币',
+    detail: '发送后先冻结 100 KK 币，数字人开始读取后再扣除；未读取会在弹幕消失后退回',
     price: '100 KK 币',
   })
   assert.equal(tierChoiceCopy({ tone: 'plain', price: 1 }).chip, '普通弹幕 · 换档')
