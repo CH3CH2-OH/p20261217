@@ -9,6 +9,7 @@ function keepQuery(url, page) {
 
 export default defineConfig({
   build: {
+    target: 'es2022',
     rollupOptions: {
       input: {
         admin: 'admin.html',
