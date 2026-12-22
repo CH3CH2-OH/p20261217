@@ -96,6 +96,8 @@ test('host speech uses the name saved in admin', async () => {
   assert.equal(typeof speech.replyTo.id, 'string')
   assert.equal(speech.replyTo.id.length > 0, true)
   assert.equal(events.find((event) => event.from === 'character').nickname, 'Aster')
+  assert.equal(room.getState().caption, '欢迎')
+  assert.deepEqual(room.getState().replyTo, speech.replyTo)
 })
 
 function fakeTime() {

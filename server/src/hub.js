@@ -87,7 +87,7 @@ function httpError(status, message) {
   return Object.assign(new Error(message), { status })
 }
 
-export function attachHub(server, { room, allowedOrigins, viewer = () => null, virtualOnline = () => 0, chargeDanmaku = null, quoteDanmaku = null, collectDanmaku = null, releaseDanmaku = null, moderateChat = null, now = () => Date.now() } = {}) {
+export function attachHub(server, { room, allowedOrigins, viewer = () => null, virtualOnline = () => 0, chargeDanmaku = null, quoteDanmaku = null, collectDanmaku = null, releaseDanmaku = null, moderateChat = null, chatMute = null, now = () => Date.now() } = {}) {
   const wss = new WebSocketServer({ noServer: true })
   const sockets = new Set()
   const contributions = new Map()
@@ -210,6 +210,10 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
             const text = String(message.text || '').trim()
             if (!text) throw httpError(400, '评论不能为空')
             if ([...text].length > 200) throw httpError(400, '评论不能超过 200 字')
+            if (typeof chatMute === 'function') {
+              const mute = chatMute(ws.player.playerId)
+              if (mute?.muted) throw httpError(403, mute.notice || '禁止发言')
+            }
             const itemId = typeof message.itemId === 'string' ? message.itemId.trim() : ''
             let tier = ''
             let seconds = 0

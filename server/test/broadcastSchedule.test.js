@@ -110,6 +110,34 @@ test('off-air lobby lists records and omits an empty replay', async () => {
   assert.equal((await rejected.json()).error, '回放地址必须是 https')
 })
 
+test('watch pages receive the configured return address', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveSchedule({ enabled: false, startTime: '09:00', endTime: '22:00', replayUrl: '', exitUrl: 'https://example.com/home' })
+  const base = await listen(createApp({
+    store,
+    adminToken: 'secret',
+    allowedOrigins: ['http://localhost:5173'],
+    room: { getState: () => ({ status: 'idle', sessionId: null, playbackUrl: null }) },
+    voices: async () => [],
+  }))
+  assert.equal((await (await fetch(base + '/api/live')).json()).exitUrl, 'https://example.com/home')
+  const cleared = await fetch(base + '/api/admin/schedule', {
+    method: 'PUT',
+    headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: false, startTime: '09:00', endTime: '22:00', replayUrl: '', exitUrl: '' }),
+  })
+  assert.equal(cleared.status, 200)
+  assert.equal((await (await fetch(base + '/api/live')).json()).exitUrl, null)
+  const rejected = await fetch(base + '/api/admin/schedule', {
+    method: 'PUT',
+    headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: false, startTime: '09:00', endTime: '22:00', replayUrl: '', exitUrl: 'javascript:alert(1)' }),
+  })
+  assert.equal(rejected.status, 400)
+  assert.equal((await rejected.json()).error, '返回地址必须是 http 或 https')
+})
+
 test('schedule settings reject an empty window', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })

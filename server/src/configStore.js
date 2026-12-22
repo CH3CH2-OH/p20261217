@@ -247,7 +247,7 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
   const rolesFile = path.join(dataDir, 'roles.json')
   const scheduleFile = path.join(dataDir, 'schedule.json')
   const broadcastFile = path.join(dataDir, 'broadcasts.json')
-  const emptySchedule = { enabled: false, startTime: '09:00', endTime: '22:00', replayUrl: '', saveVideo: false, slots: [], virtualOnline: 0, timezone: 'Asia/Shanghai', plans: [], pausedUntil: null, manualHold: false, tempLive: null, skipMarks: [] }
+  const emptySchedule = { enabled: false, startTime: '09:00', endTime: '22:00', replayUrl: '', exitUrl: '', saveVideo: false, slots: [], virtualOnline: 0, timezone: 'Asia/Shanghai', plans: [], pausedUntil: null, manualHold: false, tempLive: null, skipMarks: [] }
   let openBroadcast = null
   const emptyFunloom = { appId: '', apiBaseUrl: '', frontendBaseUrl: '', hostOrigin: '', appSecret: '' }
   const emptyTms = { enabled: false, secretId: '', secretKey: '', bizType: '', region: 'ap-guangzhou' }
@@ -351,7 +351,7 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
     const account = loadAccount()
     const catalog = persistCharacterFaces(readCatalog())
     const active = catalog.roles.find((role) => role.id === catalog.activeId)
-    return { ...accountBasics(account), extraRtmpUrls: account.extraRtmpUrls || [], ...characterOf(active || {}) }
+    return { ...accountBasics(account), extraRtmpUrls: account.extraRtmpUrls || [], ...characterOf(active || {}), openingVoice: text(active?.openingVoice) }
   }
   function loadToolsGuhwoo() {
     const tools = loadToolsCharacter()
@@ -793,6 +793,7 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
         apiKey: account.testApiKey,
         streamKey: account.testStreamKey,
         ...character,
+        openingVoice: text(role.openingVoice),
         scenes: scenes.scenes,
         startImage: '',
         faceRules: {
@@ -910,6 +911,7 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
       const startTime = /^([01]\d|2[0-3]):([0-5]\d)$/.test(value.startTime) ? value.startTime : emptySchedule.startTime
       const endTime = /^([01]\d|2[0-3]):([0-5]\d)$/.test(value.endTime) ? value.endTime : emptySchedule.endTime
       const replayUrl = httpsUrl(text(value.replayUrl)) ? text(value.replayUrl) : ''
+      const exitUrl = httpUrl(text(value.exitUrl)) ? text(value.exitUrl) : ''
       const slots = readSlots(value.slots)
       const virtualOnline = virtualOnlineCount(value.virtualOnline, false)
       const timezone = validTimeZone(text(value.timezone)) ? text(value.timezone) : emptySchedule.timezone
@@ -917,19 +919,21 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
       const pausedUntil = Number.isFinite(Date.parse(value.pausedUntil)) ? new Date(value.pausedUntil).toISOString() : null
       const tempLive = value.tempLive && typeof value.tempLive === 'object' ? value.tempLive : null
       const skipMarks = Array.isArray(value.skipMarks) ? value.skipMarks.filter((mark) => mark?.planId && mark?.date) : []
-      return { enabled: value.enabled === true, startTime, endTime, replayUrl, saveVideo: value.saveVideo === true, slots, virtualOnline, timezone, plans, pausedUntil, manualHold: value.manualHold === true, tempLive, skipMarks }
+      return { enabled: value.enabled === true, startTime, endTime, replayUrl, exitUrl, saveVideo: value.saveVideo === true, slots, virtualOnline, timezone, plans, pausedUntil, manualHold: value.manualHold === true, tempLive, skipMarks }
     },
     saveSchedule(input) {
       const existing = this.loadSchedule()
       const startTime = text(input?.startTime)
       const endTime = text(input?.endTime)
       const replayUrl = text(input?.replayUrl)
+      const exitUrl = input?.exitUrl === undefined ? existing.exitUrl : text(input.exitUrl)
       const slots = normalizeSlots(input?.slots)
       const virtualOnline = virtualOnlineCount(input?.virtualOnline, true)
       if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(startTime)) throw new Error('开播时间不正确')
       if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(endTime)) throw new Error('关播时间不正确')
       if (startTime === endTime) throw new Error('开播时间和关播时间不能相同')
       if (replayUrl && !httpsUrl(replayUrl)) throw new Error('回放地址必须是 https')
+      if (exitUrl && !httpUrl(exitUrl)) throw new Error('返回地址必须是 http 或 https')
       const timezone = input?.timezone === undefined ? existing.timezone : text(input.timezone)
       if (!validTimeZone(timezone)) throw new Error('时区不正确')
       const catalog = readCatalog()
@@ -960,9 +964,13 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
         if (override) tempLive = { ...override, stopped: true }
         pausedUntil = planWindowEnd(currentPlan({ plans, timezone, skipMarks }, current), current, timezone)?.toISOString() || null
       }
-      const value = { enabled: input?.enabled === true, startTime, endTime, replayUrl, saveVideo: input?.saveVideo === true, slots, virtualOnline, timezone, plans, pausedUntil, manualHold, tempLive, skipMarks }
+      const value = { enabled: input?.enabled === true, startTime, endTime, replayUrl, exitUrl, saveVideo: input?.saveVideo === true, slots, virtualOnline, timezone, plans, pausedUntil, manualHold, tempLive, skipMarks }
       writeJsonAtomic(scheduleFile, value)
       return value
+    },
+    holdLiveAfterLimit(reason) {
+      if (reason !== 'max_duration') return this.loadSchedule()
+      return this.saveSchedule({ ...this.loadSchedule(), pauseCurrent: true })
     },
     saveTempLive(input) {
       const existing = this.loadSchedule()

@@ -85,6 +85,14 @@ test('leaving the role test page for 5 seconds stops the private live', () => {
   assert.match(source, /roleEditor\.hidden|panel-roles|panelRoles/)
 })
 
+test('role test my SC keeps ordinary danmaku after send', () => {
+  const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  const post = source.slice(source.indexOf('async function postChat'), source.indexOf('export async function startRoleTestRoom'))
+  assert.match(post, /mines\.unshift/)
+  assert.equal(/if \(tone === 'blue'/.test(post), false)
+  assert.match(post, /plain/)
+})
+
 test('a chosen role-test danmaku tier stays after send and only the picked chip reopens the sheet', () => {
   const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
   const post = source.slice(source.indexOf('async function postChat'), source.indexOf('export async function startRoleTestRoom'))
@@ -97,6 +105,30 @@ test('a chosen role-test danmaku tier stays after send and only the picked chip 
   assert.match(submit, /if \(!tierChosen\)/)
   assert.match(submit, /tierSheet\.hidden = false/)
   assert.match(change, /tierSheet\.hidden = false/)
+})
+
+test('role test tier cards can set a default danmaku and skip later tier sheets', () => {
+  const html = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  assert.match(html, /id="rt-tier-default-toast"/)
+  assert.match(source, /tier-default/)
+  assert.match(source, /默认/)
+  assert.match(source, /defaultDanmakuCopy/)
+  assert.match(source, /writeDefaultDanmakuId/)
+  assert.match(source, /readDefaultDanmakuId/)
+  assert.match(source, /applyDefaultDanmaku/)
+  const start = source.slice(source.indexOf('export async function startRoleTestRoom'), source.indexOf('export function pauseRoleTestRoom'))
+  assert.match(start, /applyDefaultDanmaku\(/)
+  const render = source.slice(source.indexOf('function renderTiers'), source.indexOf('function syncSendLabel'))
+  assert.match(render, /tier-card-title/)
+  assert.match(render, /card\.append\([\s\S]*label\)/)
+})
+
+test('role test host lines cannot be selected for reporting', () => {
+  const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  const click = source.slice(source.indexOf("screenList.addEventListener('click'"), source.indexOf("document.querySelector('#rt-report-close')"))
+  assert.match(source, /dataset\.from/)
+  assert.match(click, /dataset\.from === 'character'/)
 })
 
 test('starting a role test clears previous danmaku, public chat, and the host caption', () => {

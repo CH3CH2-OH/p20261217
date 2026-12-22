@@ -1,5 +1,7 @@
 import { api } from './api.js'
+import { muteDurationCopy } from './muteCopy.js'
 import { playPlatformStream } from './flvPlayer.js'
+import { openLiveSound, unlockLiveSound } from './liveSound.js'
 import { diamondLabel } from './giftCopy.js'
 import { roleStatusText } from './roleStatus.js'
 import { fitRolePhone, hideRoleTestProgress, pauseRoleTestRoom, resumeRoleTestRoom, showRoleTestProgress, startRoleTestRoom, stopRoleTestRoom } from './roleTestRoom.js'
@@ -17,14 +19,24 @@ const tabBasic = document.querySelector<HTMLButtonElement>('#tab-basic')!
 const tabLibrary = document.querySelector<HTMLButtonElement>('#tab-library')!
 const tabTools = document.querySelector<HTMLButtonElement>('#tab-tools')!
 const tabProducts = document.querySelector<HTMLButtonElement>('#tab-products')!
+const tabReports = document.querySelector<HTMLButtonElement>('#tab-reports')!
 const panelRoles = document.querySelector<HTMLElement>('#panel-roles')!
 const panelRoom = document.querySelector<HTMLElement>('#panel-room')!
 const panelBasic = document.querySelector<HTMLElement>('#panel-basic')!
 const panelLibrary = document.querySelector<HTMLElement>('#panel-library')!
 const panelTools = document.querySelector<HTMLElement>('#panel-tools')!
 const panelProducts = document.querySelector<HTMLElement>('#panel-products')!
-const panels = { roles: panelRoles, room: panelRoom, basic: panelBasic, library: panelLibrary, tools: panelTools, products: panelProducts }
-const tabs = { roles: tabRoles, room: tabRoom, basic: tabBasic, library: tabLibrary, tools: tabTools, products: tabProducts }
+const panelReports = document.querySelector<HTMLElement>('#panel-reports')!
+const panels = { roles: panelRoles, room: panelRoom, basic: panelBasic, library: panelLibrary, tools: panelTools, products: panelProducts, reports: panelReports }
+const tabs = { roles: tabRoles, room: tabRoom, basic: tabBasic, library: tabLibrary, tools: tabTools, products: tabProducts, reports: tabReports }
+const reportRows = document.querySelector<HTMLElement>('#report-rows')!
+const reportsEmpty = document.querySelector<HTMLElement>('#reports-empty')!
+const muteRows = document.querySelector<HTMLElement>('#mute-rows')!
+const mutesEmpty = document.querySelector<HTMLElement>('#mutes-empty')!
+const tabReportList = document.querySelector<HTMLButtonElement>('#tab-report-list')!
+const tabMutes = document.querySelector<HTMLButtonElement>('#tab-mutes')!
+const panelReportList = document.querySelector<HTMLElement>('#panel-report-list')!
+const panelMutes = document.querySelector<HTMLElement>('#panel-mutes')!
 const roleCards = document.querySelector<HTMLElement>('#role-cards')!
 const rolesEmpty = document.querySelector<HTMLElement>('#roles-empty')!
 const roleOverview = document.querySelector<HTMLElement>('#role-overview')!
@@ -255,6 +267,167 @@ tabProducts.addEventListener('click', () => {
   showConfig('products')
   loadProducts().catch((reason) => showError(reason instanceof Error ? reason : new Error('弹幕暂时无法加载')))
 })
+tabReports.addEventListener('click', () => {
+  showConfig('reports')
+  showReportPanel('list')
+})
+tabReportList.addEventListener('click', () => showReportPanel('list'))
+tabMutes.addEventListener('click', () => showReportPanel('mutes'))
+
+function showReportPanel(name: 'list' | 'mutes') {
+  panelReportList.hidden = name !== 'list'
+  panelMutes.hidden = name !== 'mutes'
+  tabReportList.setAttribute('aria-selected', String(name === 'list'))
+  tabMutes.setAttribute('aria-selected', String(name === 'mutes'))
+  if (name === 'list') loadReports().catch((reason) => showError(reason instanceof Error ? reason : new Error('举报暂时无法加载')))
+  else loadMutes().catch((reason) => showError(reason instanceof Error ? reason : new Error('限制列表暂时无法加载')))
+}
+
+type ReportRow = {
+  id: string
+  status: string
+  reporterName: string
+  nickname: string
+  reason: string
+  text: string
+  createdAt: number
+  hostName: string
+  handledTarget?: string
+  handledMinutes?: number
+  handledName?: string
+}
+
+function reportTime(value: number) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (item: number) => String(item).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function handledCopy(report: ReportRow) {
+  if (report.status !== 'handled') return '待处理'
+  const who = report.handledTarget === 'reporter' ? '举报者' : '被举报者'
+  const name = report.handledName || ''
+  const minutes = report.handledMinutes ? `${report.handledMinutes}分钟` : ''
+  return `已限制${who}${name ? ` ${name}` : ''}发言${minutes ? ` ${minutes}` : ''}`
+}
+
+function renderReports(reports: ReportRow[]) {
+  reportRows.replaceChildren()
+  reportsEmpty.hidden = reports.length > 0
+  for (const report of reports) {
+    const card = document.createElement('article')
+    card.className = 'report-card'
+    card.dataset.id = report.id
+    const fields = [
+      ['举报者', report.reporterName || '玩家'],
+      ['被举报者', report.nickname || '玩家'],
+      ['举报原因', report.reason || ''],
+      ['举报内容', report.text || ''],
+      ['时间', reportTime(report.createdAt)],
+      ['直播间主播', report.hostName || '未命名'],
+      ['处理状态', handledCopy(report)],
+    ]
+    for (const [label, value] of fields) {
+      const line = document.createElement('p')
+      const title = document.createElement('strong')
+      title.textContent = `${label}：`
+      line.append(title, document.createTextNode(value))
+      card.append(line)
+    }
+    const actions = document.createElement('div')
+    actions.className = 'report-actions'
+    const duration = document.createElement('select')
+    duration.setAttribute('aria-label', '限制发言时长')
+    for (const [minutes, label] of [['10', '10分钟'], ['30', '30分钟'], ['60', '1小时'], ['360', '6小时'], ['1440', '1天'], ['10080', '7天']] as const) {
+      const option = document.createElement('option')
+      option.value = minutes
+      option.textContent = label
+      duration.append(option)
+    }
+    const muteReporter = document.createElement('button')
+    muteReporter.type = 'button'
+    muteReporter.dataset.action = 'reporter'
+    muteReporter.dataset.id = report.id
+    muteReporter.textContent = '限制举报者发言'
+    const muteReported = document.createElement('button')
+    muteReported.type = 'button'
+    muteReported.dataset.action = 'reported'
+    muteReported.dataset.id = report.id
+    muteReported.textContent = '限制被举报者发言'
+    actions.append(duration, muteReporter, muteReported)
+    card.append(actions)
+    reportRows.append(card)
+  }
+}
+
+async function loadReports() {
+  const body = await client().getReports()
+  renderReports(body.reports || [])
+}
+
+type MuteRow = { playerId: string, nickname: string, minutes: number, remainMs: number, reason: string }
+
+function renderMutes(mutes: MuteRow[]) {
+  muteRows.replaceChildren()
+  mutesEmpty.hidden = mutes.length > 0
+  for (const mute of mutes) {
+    const card = document.createElement('article')
+    card.className = 'report-card'
+    const fields = [
+      ['被限制用户', mute.nickname || '玩家'],
+      ['时长', `${muteDurationCopy((mute.minutes || 1) * 60 * 1000)}（剩余 ${muteDurationCopy(mute.remainMs)}）`],
+      ['原因', mute.reason || '因发言不当，被其他用户举报弹幕'],
+    ]
+    for (const [label, value] of fields) {
+      const line = document.createElement('p')
+      const title = document.createElement('strong')
+      title.textContent = `${label}：`
+      line.append(title, document.createTextNode(value))
+      card.append(line)
+    }
+    const actions = document.createElement('div')
+    actions.className = 'report-actions'
+    const lift = document.createElement('button')
+    lift.type = 'button'
+    lift.dataset.playerId = mute.playerId
+    lift.textContent = '解除限制'
+    actions.append(lift)
+    card.append(actions)
+    muteRows.append(card)
+  }
+}
+
+async function loadMutes() {
+  mutesEmpty.hidden = true
+  const body = await client().getMutes()
+  renderMutes(body.mutes || [])
+}
+
+muteRows.addEventListener('click', async (event) => {
+  const button = (event.target as HTMLElement).closest('button')
+  if (!button?.dataset.playerId) return
+  try {
+    const body = await client().unmute(button.dataset.playerId)
+    renderMutes(body.mutes || [])
+    showNote('已解除限制')
+  } catch (reason) {
+    showError(reason)
+  }
+})
+
+reportRows.addEventListener('click', async (event) => {
+  const button = (event.target as HTMLElement).closest('button')
+  if (!button?.dataset.id || !button.dataset.action) return
+  const minutes = Number(button.closest('article')?.querySelector('select')?.value || 10)
+  try {
+    const body = await client().muteReport(button.dataset.id, { target: button.dataset.action, minutes })
+    renderReports(body.reports || [])
+    showNote(button.dataset.action === 'reporter' ? '已限制举报者发言' : '已限制被举报者发言')
+  } catch (reason) {
+    showError(reason)
+  }
+})
 
 async function loadProducts() {
   productsLoading.hidden = false
@@ -326,7 +499,7 @@ const stop = document.querySelector<HTMLButtonElement>('#stop')!
 const controls = document.querySelector<HTMLFormElement>('#controls')!
 const controlFields = document.querySelector<HTMLFieldSetElement>('#control-fields')!
 const preview = document.querySelector<HTMLVideoElement>('#preview')!
-const previewUnmute = document.querySelector<HTMLButtonElement>('#preview-unmute')!
+const previewSound = unlockLiveSound(preview, document)
 const liveDetail = document.querySelector<HTMLElement>('#live-detail')!
 let stopPreview: (() => void) | null = null
 const voicePreset = guhwooForm.voicePreset as HTMLSelectElement
@@ -425,6 +598,7 @@ async function load() {
     startTime: schedule.startTime || '09:00',
     endTime: schedule.endTime || '22:00',
     replayUrl: schedule.replayUrl || '',
+    exitUrl: schedule.exitUrl || '',
     virtualOnline: String(schedule.virtualOnline || 0),
   })
   ;(basicForm.elements.namedItem('enabled') as HTMLInputElement).checked = Boolean(schedule.enabled)
@@ -549,6 +723,7 @@ basicForm.addEventListener('submit', async (event) => {
       startTime: String(data.get('startTime') || ''),
       endTime: String(data.get('endTime') || ''),
       replayUrl: String(data.get('replayUrl') || ''),
+      exitUrl: String(data.get('exitUrl') || ''),
       saveVideo: (basicForm.elements.namedItem('saveVideo') as HTMLInputElement).checked,
       slots: collectSlots(),
       virtualOnline: Number(data.get('virtualOnline') || 0),
@@ -1318,9 +1493,15 @@ async function refreshLive() {
     if (preview.dataset.url !== state.playbackUrl) {
       stopPreview?.()
       preview.hidden = false
-      previewUnmute.hidden = false
       preview.dataset.url = state.playbackUrl
-      const playback = playPlatformStream(preview, state.playbackUrl)
+      const playback = playPlatformStream(preview, state.playbackUrl, {
+        onPlaying() {
+          void openLiveSound(preview).then((opened: boolean) => {
+            if (opened) previewSound.disarm()
+            else previewSound.arm()
+          })
+        },
+      })
       stopPreview = () => playback.stop()
       if (!playback.supported) liveDetail.textContent = [liveDetail.textContent, '当前浏览器不能播放平台转发的直播流'].filter(Boolean).join(' · ')
     }
@@ -1328,18 +1509,12 @@ async function refreshLive() {
     stopPreview?.()
     stopPreview = null
     preview.hidden = true
-    previewUnmute.hidden = true
+    previewSound.disarm()
     preview.muted = true
     delete preview.dataset.url
   }
   await refreshLibrary().catch(() => {})
 }
-
-previewUnmute.addEventListener('click', () => {
-  preview.muted = false
-  previewUnmute.hidden = true
-  preview.play().catch(() => {})
-})
 
 start.addEventListener('click', async () => {
   try {
@@ -1436,6 +1611,7 @@ type RoomSchedule = {
   startTime?: string
   endTime?: string
   replayUrl?: string
+  exitUrl?: string
   saveVideo?: boolean
   slots?: { date: string, startTime: string, endTime: string }[]
   virtualOnline?: number
@@ -1524,6 +1700,7 @@ function schedulePayload(extra: Record<string, unknown> = {}) {
     startTime: schedule.startTime || '09:00',
     endTime: schedule.endTime || '22:00',
     replayUrl: schedule.replayUrl || '',
+    exitUrl: schedule.exitUrl || '',
     saveVideo: Boolean(schedule.saveVideo),
     slots: schedule.slots || [],
     virtualOnline: schedule.virtualOnline || 0,

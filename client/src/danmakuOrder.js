@@ -78,6 +78,30 @@ export function tierDurationCopy(seconds) {
   return `${text} 分钟`
 }
 
+export const defaultDanmakuKey = 'live.funloom.defaultDanmaku'
+
+export function defaultDanmakuCopy({ name, price }) {
+  return `已选择${name}档位弹幕(${price}kk币/条)为默认弹幕，后续每次固定发送该档位弹幕`
+}
+
+export function readDefaultDanmakuId(store) {
+  try {
+    const value = store?.getItem?.(defaultDanmakuKey)
+    return typeof value === 'string' && value ? value : ''
+  } catch {
+    return ''
+  }
+}
+
+export function writeDefaultDanmakuId(store, itemId) {
+  try {
+    if (!itemId) store?.removeItem?.(defaultDanmakuKey)
+    else store?.setItem?.(defaultDanmakuKey, String(itemId))
+  } catch {
+    /* 浏览器拒绝写入时仍可在本次打开里使用默认档位 */
+  }
+}
+
 export function danmakuProgress(seconds, sentAt, now) {
   if (!Number.isInteger(seconds) || seconds <= 0) return 1
   const elapsed = (now - sentAt) / 1000
@@ -127,6 +151,19 @@ function formatRemain(seconds, sentAt, now) {
   return `${minutes}:${secs}`
 }
 
+export function mineCanDelete(item) {
+  return item?.status === 'replied'
+}
+
+export function minePage(items, page, size = 4) {
+  const list = Array.isArray(items) ? items : []
+  const pageSize = Number.isInteger(size) && size > 0 ? size : 4
+  const pages = Math.max(1, Math.ceil(list.length / pageSize))
+  const current = Math.min(Math.max(0, Number.isInteger(page) ? page : 0), pages - 1)
+  const start = current * pageSize
+  return { items: list.slice(start, start + pageSize), page: current, pages, total: list.length }
+}
+
 export function mineStillVisible(item, now) {
   const seconds = item?.seconds
   if (!Number.isInteger(seconds) || seconds <= 0) return true
@@ -134,15 +171,16 @@ export function mineStillVisible(item, now) {
 }
 
 export function mineCardCopy(item, now) {
-  const tone = tierNames[item.tier] || '弹幕'
+  const tone = tierNames[item.tier]
+  const label = tone ? `${tone} SC` : '普通弹幕'
   const text = item.text || ''
-  if (item.status === 'replying') return { meta: `${tone} SC · 正在回复`, text }
-  if (item.status === 'replied') return { meta: `${tone} SC · 已回复`, text }
-  if (item.status === 'returned') return { meta: `${tone} SC · 已退回 ${item.price} KK币`, text }
+  if (item.status === 'replying') return { meta: `${label} · 正在回复`, text }
+  if (item.status === 'replied') return { meta: `${label} · 已回复`, text }
+  if (item.status === 'returned') return { meta: `${label} · 已退回 ${item.price} KK币`, text }
   const seconds = Number.isInteger(item.seconds) ? item.seconds : 0
   const left = Math.max(0, seconds - Math.floor((now - item.sentAt) / 1000))
   const clock = seconds > 0 ? ` · ${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}` : ''
-  return { meta: `${tone} SC · 待回复${clock}`, text }
+  return { meta: `${label} · 待回复${clock}`, text }
 }
 
 export function danmakuPrice(eventPrice, catalogPrices) {

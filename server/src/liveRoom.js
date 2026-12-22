@@ -69,7 +69,7 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
     chats = [...chats, message].slice(-50)
   }
   function publicState() {
-    return { status, sessionId, playbackUrl: status === 'live' ? playbackPath : null, caption, chats, stages, stage: stages.at(-1)?.text || '' }
+    return { status, sessionId, playbackUrl: status === 'live' ? playbackPath : null, caption, replyTo: caption ? replying : null, chats, stages, stage: stages.at(-1)?.text || '' }
   }
   function reset(released = false) {
     const ended = sessionId

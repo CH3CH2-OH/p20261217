@@ -15,6 +15,7 @@
         <button type="button" id="tab-library" role="tab" aria-selected="false" aria-controls="panel-library">回放库</button>
         <button type="button" id="tab-tools" role="tab" aria-selected="false" aria-controls="panel-tools">Tools</button>
         <button type="button" id="tab-products" role="tab" aria-selected="false" aria-controls="panel-products">道具</button>
+        <button type="button" id="tab-reports" role="tab" aria-selected="false" aria-controls="panel-reports">举报审核</button>
       </div>
       <div id="panel-roles" role="tabpanel">
         <section class="role-board" id="role-overview">
@@ -53,7 +54,6 @@
                         </button>
                       </header>
                       <p id="rt-gate" class="lead watch-gate" hidden>未登录可以看公屏，登录后才能发言。</p>
-                      <button id="rt-unmute" type="button" class="unmute" hidden>打开声音</button>
                       <div id="rt-caption" class="caption" hidden>
                         <p id="rt-caption-context" class="caption-context" hidden></p>
                         <p id="rt-caption-say" class="caption-say"><strong id="rt-caption-host" class="caption-host"></strong><span id="rt-caption-body"></span></p>
@@ -104,6 +104,11 @@
                           </div>
                           <div id="rt-mine-list" class="mine-list"></div>
                           <p id="rt-mine-empty" class="mine-empty">还没有发送弹幕</p>
+                          <div id="rt-mine-pager" class="mine-pager" hidden>
+                            <button id="rt-mine-prev" type="button">上一页</button>
+                            <span id="rt-mine-page">1/1</span>
+                            <button id="rt-mine-next" type="button">下一页</button>
+                          </div>
                         </div>
                       </div>
                       <div id="rt-report-sheet" class="report-sheet" hidden>
@@ -119,6 +124,7 @@
                         <button id="rt-report-submit" type="button" class="report-submit">提交举报</button>
                       </div>
                       <p id="rt-report-toast" class="report-toast" hidden>✓ 举报已提交</p>
+                      <p id="rt-tier-default-toast" class="tier-default-toast" hidden></p>
                       <div id="rt-tier-sheet" class="tier-sheet" hidden>
                         <div class="tier-head">
                           <p>选择弹幕档位</p>
@@ -322,6 +328,7 @@
           <button type="button" id="add-slot">添加日期</button>
         </div>
         <label>回放地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">停播时在观众页预览的视频，必须是 https。留空则不显示回放预览。</span></span> <input name="replayUrl" type="url" placeholder="留空则不显示回放预览" /></label>
+        <label>返回地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">以 http:// 或 https:// 开头。观众页左上角返回会进入加载判断直播界面。</span></span> <input name="exitUrl" type="url" placeholder="可留空" /></label>
         <label>虚拟在线人数 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">加在真实观众人数上，显示在观众页右上角。榜单里会用随机昵称和头像补上这些观众，最多列出 20 个。0 表示不增加。最多 1000000。</span></span> <input name="virtualOnline" type="number" min="0" max="1000000" step="1" value="0" required /></label>
         <label>开启保存视频 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">只用于立即开播和临时开播。打开后会把 Guhwoo 推来的画面和声音存成文件。排期开播是否录制，在每条排期里单独设置。关闭后不录这些立即或临时场次；如果这场已经在录，会立刻停止。文件只留在这台服务器上。</span></span>
           <input name="saveVideo" type="checkbox" />
@@ -421,7 +428,6 @@
         <p id="live-status">未连接</p>
         <div class="stage">
           <video id="preview" autoplay muted playsinline hidden></video>
-          <button id="preview-unmute" type="button" class="unmute" hidden>打开声音</button>
         </div>
         <p id="live-detail"></p>
         <p>按脚本渲染成片尚未开放。</p>
@@ -477,6 +483,30 @@
           <p class="mask" id="products-empty">还没有可启用的弹幕</p>
           <div id="product-rows" class="product-cards"></div>
         </section>
+      </div>
+      <div id="panel-reports" role="tabpanel" hidden>
+        <div class="tabs subtabs" role="tablist">
+          <button type="button" id="tab-report-list" role="tab" aria-selected="true" aria-controls="panel-report-list">举报列表</button>
+          <button type="button" id="tab-mutes" role="tab" aria-selected="false" aria-controls="panel-mutes">限制发言列表</button>
+        </div>
+        <div id="panel-report-list" role="tabpanel">
+          <section class="report-board">
+            <div class="role-head">
+              <h2>举报列表</h2>
+            </div>
+            <p class="mask" id="reports-empty">还没有举报</p>
+            <div id="report-rows" class="report-cards"></div>
+          </section>
+        </div>
+        <div id="panel-mutes" role="tabpanel" hidden>
+          <section class="report-board">
+            <div class="role-head">
+              <h2>限制发言列表</h2>
+            </div>
+            <p class="mask" id="mutes-empty">还没有被限制的用户</p>
+            <div id="mute-rows" class="report-cards"></div>
+          </section>
+        </div>
       </div>
       <dialog id="room-dialog">
         <form id="room-dialog-form">

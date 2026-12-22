@@ -107,5 +107,12 @@ export function createFunloomLogin(store, { createClient = createFunloomServerCl
     viewer(chatToken) {
       return viewers.get(String(chatToken || '')) || null
     },
+    playerByNickname(nickname) {
+      const name = String(nickname || '').trim()
+      if (!name) return null
+      const matches = [...viewers.values()].filter((profile) => String(profile?.nickname || '').trim() === name)
+      const ids = [...new Set(matches.map((profile) => profile.id).filter(Boolean))]
+      return ids.length === 1 ? matches.find((profile) => profile.id === ids[0]) : null
+    },
   }
 }

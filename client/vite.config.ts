@@ -2,12 +2,18 @@ import { defineConfig } from 'vite'
 
 const apiOrigin = process.env.LIVE_API_ORIGIN || 'http://127.0.0.1:3000'
 
+function keepQuery(url, page) {
+  const query = url.includes('?') ? url.slice(url.indexOf('?')) : ''
+  return page + query
+}
+
 export default defineConfig({
   build: {
     rollupOptions: {
       input: {
         admin: 'admin.html',
         watch: 'watch.html',
+        dlm: 'dlm.html',
       },
     },
   },
@@ -32,4 +38,14 @@ export default defineConfig({
       },
     },
   },
+  plugins: [{
+    name: 'live-pages',
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        const url = req.url || ''
+        if (url === '/dlm' || url.startsWith('/dlm?')) req.url = keepQuery(url, '/dlm.html')
+        next()
+      })
+    },
+  }],
 })

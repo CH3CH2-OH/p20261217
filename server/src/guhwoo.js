@@ -208,6 +208,8 @@ export function createGuhwooGateway({ fetch, connectSocket, apiBase = 'https://a
         await readyPromise
         const idle = config.idleActions?.length ? config.idleActions : config.idlePrompt
         if (idle) socket.send(JSON.stringify({ type: 'idle', prompt: idle }))
+        const opening = String(config.openingVoice || '').trim()
+        if (opening) socket.send(JSON.stringify({ type: 'segment', id: 'opening', say: opening }))
       } catch (error) {
         clearTimeout(timer)
         socket.close()

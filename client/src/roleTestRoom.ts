@@ -1,7 +1,8 @@
 import { diamondLabel, giftCaption } from './giftCopy.js'
 import { reportedLine } from './reportCopy.js'
-import { danmakuRemain, tierChoiceCopy } from './danmakuOrder.js'
+import { danmakuRemain, defaultDanmakuCopy, minePage, readDefaultDanmakuId, tierChoiceCopy, writeDefaultDanmakuId } from './danmakuOrder.js'
 import { playPlatformStream } from './flvPlayer.js'
+import { openLiveSound, unlockLiveSound } from './liveSound.js'
 
 const phone = document.querySelector<HTMLElement>('.role-phone')!
 const progress = document.querySelector<HTMLElement>('#role-test-progress')!
@@ -41,14 +42,21 @@ const tierEmpty = document.querySelector<HTMLElement>('#rt-tier-empty')!
 const sendPrice = document.querySelector<HTMLElement>('#rt-send-price')!
 const tierPicked = document.querySelector<HTMLElement>('#rt-tier-picked')!
 const changeTier = document.querySelector<HTMLButtonElement>('#rt-change-tier')!
+const tierDefaultToast = document.querySelector<HTMLElement>('#rt-tier-default-toast')!
+let tierDefaultToastTimer = 0
 const chargeConfirm = document.querySelector<HTMLElement>('#rt-charge-confirm')!
 const chargeTitle = document.querySelector<HTMLElement>('#rt-charge-title')!
 const chargeDetail = document.querySelector<HTMLElement>('#rt-charge-detail')!
 const chargeSkip = document.querySelector<HTMLInputElement>('#rt-charge-skip')!
 const mineList = document.querySelector<HTMLElement>('#rt-mine-list')!
 const mineEmpty = document.querySelector<HTMLElement>('#rt-mine-empty')!
+const minePager = document.querySelector<HTMLElement>('#rt-mine-pager')!
+const minePrev = document.querySelector<HTMLButtonElement>('#rt-mine-prev')!
+const mineNext = document.querySelector<HTMLButtonElement>('#rt-mine-next')!
+const minePageLabel = document.querySelector<HTMLElement>('#rt-mine-page')!
 const scSheet = document.querySelector<HTMLElement>('#rt-sc-sheet')!
-const unmute = document.querySelector<HTMLButtonElement>('#rt-unmute')!
+let minePageIndex = 0
+const soundUnlock = unlockLiveSound(video, document)
 const danmakuSc = document.querySelector<HTMLButtonElement>('#rt-danmaku-sc')!
 const danmakuRow = document.querySelector<HTMLElement>('.watch-embed .danmaku-row')!
 
@@ -118,10 +126,11 @@ function showReportToast() {
   reportToastTimer = window.setTimeout(() => { reportToast.hidden = true }, 2000)
 }
 
-function addScreen(nickname: string, text: string, tier = '', id = '', kind = 'chat') {
+function addScreen(nickname: string, text: string, tier = '', id = '', kind = 'chat', from = 'viewer') {
   const item = document.createElement('li')
   if (id) item.dataset.id = id
   item.dataset.kind = kind
+  item.dataset.from = from === 'character' ? 'character' : 'viewer'
   item.dataset.nickname = nickname
   item.dataset.text = text
   if (tier === 'blue' || tier === 'green' || tier === 'yellow' || tier === 'red') item.dataset.tier = tier
@@ -148,9 +157,15 @@ function floatGift(symbol: string) {
 }
 
 function renderMine() {
+  const view = minePage(mines, minePageIndex)
+  minePageIndex = view.page
   mineList.replaceChildren()
   mineEmpty.hidden = mines.length > 0
-  for (const item of mines) {
+  minePager.hidden = view.pages <= 1
+  minePrev.disabled = view.page <= 0
+  mineNext.disabled = view.page >= view.pages - 1
+  minePageLabel.textContent = `${view.page + 1}/${view.pages}`
+  for (const item of view.items) {
     const card = document.createElement('article')
     card.className = 'mine-card'
     card.dataset.tier = item.tier
@@ -163,31 +178,64 @@ function renderMine() {
   }
 }
 
+function showTierDefaultToast(item: Product) {
+  tierDefaultToast.textContent = defaultDanmakuCopy({ name: item.name, price: item.exchangePrice })
+  tierDefaultToast.hidden = false
+  window.clearTimeout(tierDefaultToastTimer)
+  tierDefaultToastTimer = window.setTimeout(() => { tierDefaultToast.hidden = true }, 4000)
+}
+
+function applyDefaultDanmaku() {
+  if (tierChosen && selected) return true
+  const item = products.find((entry) => entry.itemId === readDefaultDanmakuId(localStorage)) || null
+  if (!item) return false
+  selected = item
+  selectedTierId = item.itemId
+  tierChosen = true
+  syncSendLabel()
+  return true
+}
+
 function renderTiers() {
   const current = products.find((item) => item.itemId === selectedTierId) || products[0]
   selectedTierId = current?.itemId || ''
   tierSummary.textContent = current ? `${current.name} · ${diamondLabel(current.exchangePrice)}` : ''
   tierEmpty.hidden = products.length > 0
+  const defaultId = readDefaultDanmakuId(localStorage)
   tierGrid.replaceChildren()
   for (const item of products) {
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.className = 'tier-card'
-    button.dataset.tier = tierTone(item.name)
-    button.dataset.itemId = item.itemId
-    if (item.itemId === selectedTierId) button.classList.add('is-selected')
+    const card = document.createElement('div')
+    card.className = 'tier-card'
+    card.dataset.tier = tierTone(item.name)
+    card.dataset.itemId = item.itemId
+    card.setAttribute('role', 'button')
+    card.tabIndex = 0
+    if (item.itemId === selectedTierId) card.classList.add('is-selected')
+    const body = document.createElement('span')
+    body.className = 'tier-card-body'
+    const heading = document.createElement('span')
+    heading.className = 'tier-card-title'
+    const title = document.createElement('strong')
+    title.textContent = item.name
     const mark = document.createElement('span')
     mark.className = 'tier-mark'
     mark.textContent = '✓'
-    const title = document.createElement('strong')
-    title.textContent = item.name
+    heading.append(title, mark)
     const price = document.createElement('span')
     price.textContent = diamondLabel(item.exchangePrice)
     const duration = document.createElement('span')
     duration.className = 'tier-meta'
     duration.textContent = `${Number.isInteger(item.seconds) ? item.seconds : 0} 秒`
-    button.append(mark, title, price, duration)
-    tierGrid.append(button)
+    body.append(heading, price, duration)
+    const label = document.createElement('label')
+    label.className = 'tier-default'
+    const box = document.createElement('input')
+    box.type = 'checkbox'
+    box.dataset.itemId = item.itemId
+    box.checked = item.itemId === defaultId
+    label.append(box, document.createTextNode('默认'))
+    card.append(body, label)
+    tierGrid.append(card)
   }
 }
 
@@ -237,6 +285,7 @@ async function loadProducts() {
     gifts.append(button)
   }
   renderTiers()
+  applyDefaultDanmaku()
 }
 
 function addDanmaku(line: ChatLine) {
@@ -266,7 +315,7 @@ export async function paintRoleTestRoom() {
     const key = `${line.sentAt || ''}:${line.nickname || ''}:${line.text || ''}`
     if (seen.has(key)) continue
     seen.add(key)
-    addScreen(line.nickname || '测试', line.text || '', line.tier || '', line.id || '')
+    addScreen(line.nickname || '测试', line.text || '', line.tier || '', line.id || '', 'chat', line.from || 'viewer')
     if (line.from !== 'character') addDanmaku(line)
   }
 }
@@ -285,10 +334,10 @@ async function postChat(text: string) {
   })
   const body = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(body.error || '弹幕发送失败，请重试')
-  if (tone === 'blue' || tone === 'green' || tone === 'yellow' || tone === 'red') {
-    mines.unshift({ name: selected?.name || 'SC', text, tier: tone })
-    renderMine()
-  }
+  const mineTier = tone === 'blue' || tone === 'green' || tone === 'yellow' || tone === 'red' ? tone : 'plain'
+  mines.unshift({ name: selected?.name || (mineTier === 'plain' ? '普通弹幕' : 'SC'), text, tier: mineTier })
+  minePageIndex = 0
+  renderMine()
   input.value = ''
   syncSendLabel()
   error.textContent = ''
@@ -306,6 +355,7 @@ export async function startRoleTestRoom(start: { hostName: string, aspectRatio: 
   skipChargeConfirm = false
   seen = new Set()
   mines.splice(0, mines.length)
+  minePageIndex = 0
   renderMine()
   screenList.replaceChildren()
   hideReportChip()
@@ -320,11 +370,13 @@ export async function startRoleTestRoom(start: { hostName: string, aspectRatio: 
   input.value = ''
   tierChosen = false
   selected = null
+  selectedTierId = ''
   syncSendLabel()
   chargeConfirm.hidden = true
   tierSheet.hidden = true
   scSheet.hidden = true
   await loadProducts()
+  applyDefaultDanmaku()
   if (!start.playbackUrl) throw new Error('测试画面地址缺失')
   phone.classList.add('is-live')
   embed.hidden = false
@@ -345,7 +397,13 @@ export async function startRoleTestRoom(start: { hostName: string, aspectRatio: 
       else resolve()
     }
     const playback = playPlatformStream(video, start.playbackUrl, {
-      onPlaying() { pictureWait?.() },
+      onPlaying() {
+        pictureWait?.()
+        void openLiveSound(video).then((opened: boolean) => {
+          if (opened) soundUnlock.disarm()
+          else soundUnlock.arm()
+        })
+      },
     })
     stopPlayback = () => playback.stop()
     if (!playback.supported) pictureWait?.(new Error('当前浏览器不能播放平台转发的直播流'))
@@ -372,6 +430,8 @@ export function stopRoleTestRoom() {
   pictureWait = null
   stopPlayback?.()
   stopPlayback = null
+  soundUnlock.disarm()
+  video.muted = true
   video.removeAttribute('src')
   embed.hidden = true
   phone.classList.remove('is-live')
@@ -419,9 +479,25 @@ chat.addEventListener('submit', (event) => {
 })
 
 tierGrid.addEventListener('click', (event) => {
-  const button = (event.target as HTMLElement).closest('button')
-  const item = products.find((entry) => entry.itemId === button?.dataset.itemId)
+  const target = event.target as HTMLElement
+  if (target.closest('.tier-default')) return
+  const card = target.closest<HTMLElement>('.tier-card')
+  const item = products.find((entry) => entry.itemId === card?.dataset.itemId)
   if (item) chooseTier(item)
+})
+tierGrid.addEventListener('change', (event) => {
+  const box = event.target as HTMLInputElement
+  if (box.type !== 'checkbox' || !box.closest('.tier-default')) return
+  const item = products.find((entry) => entry.itemId === box.dataset.itemId)
+  if (!item) return
+  if (!box.checked) {
+    writeDefaultDanmakuId(localStorage, '')
+    return
+  }
+  writeDefaultDanmakuId(localStorage, item.itemId)
+  for (const other of tierGrid.querySelectorAll<HTMLInputElement>('.tier-default input')) other.checked = other === box
+  chooseTier(item)
+  showTierDefaultToast(item)
 })
 document.querySelector('#rt-tier-close')!.addEventListener('click', () => { tierSheet.hidden = true })
 document.querySelector('#rt-change-tier')!.addEventListener('click', () => {
@@ -435,11 +511,21 @@ document.querySelector('#rt-charge-ok')!.addEventListener('click', () => {
   const text = input.value.trim()
   if (text) postChat(text).catch((reason) => { error.textContent = reason instanceof Error ? reason.message : '弹幕发送失败，请重试' })
 })
-document.querySelector('#rt-sc')!.addEventListener('click', () => { scSheet.hidden = !scSheet.hidden })
+document.querySelector('#rt-sc')!.addEventListener('click', () => {
+  scSheet.hidden = !scSheet.hidden
+  if (!scSheet.hidden) {
+    minePageIndex = 0
+    renderMine()
+  }
+})
 document.querySelector('#rt-sc-close')!.addEventListener('click', () => { scSheet.hidden = true })
-unmute.addEventListener('click', () => {
-  video.muted = false
-  video.play().then(() => { unmute.hidden = true }).catch(() => { unmute.hidden = false })
+minePrev.addEventListener('click', () => {
+  minePageIndex -= 1
+  renderMine()
+})
+mineNext.addEventListener('click', () => {
+  minePageIndex += 1
+  renderMine()
 })
 danmakuSc.addEventListener('click', () => {
   const open = track.hidden
@@ -463,7 +549,7 @@ screenList.addEventListener('click', (event) => {
     return
   }
   const line = (event.target as Element).closest<HTMLElement>('li')
-  if (!line || line.dataset.kind === 'gift') {
+  if (!line || line.dataset.kind === 'gift' || line.dataset.from === 'character') {
     hideReportChip()
     return
   }

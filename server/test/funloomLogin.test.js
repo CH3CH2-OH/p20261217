@@ -136,3 +136,34 @@ test('login route returns the profile and not the secret', async () => {
   assert.equal(typeof body.chatToken, 'string')
   assert.equal(JSON.stringify(body).includes('fls_secretvalue'), false)
 })
+
+test('a saved chat token can read the login account', async () => {
+  const login = createFunloomLogin(savedStore(), {
+    createClient() {
+      return {
+        auth: {
+          async exchangeCode() {
+            return { link: { funloomUserId: 'user-1' }, profileAccessToken: 'profile-token' }
+          },
+          async getUserProfile() {
+            return { nickname: '小明', avatarUrl: '/files/a.png' }
+          },
+        },
+      }
+    },
+  })
+  const exchanged = await login.exchange({ code: 'auth-code', externalUserId: 'viewer-abcdef12' })
+  const base = await listen(createApp({
+    store: savedStore(),
+    adminToken: 'secret',
+    allowedOrigins: ['http://localhost:5173'],
+    room: { getState: () => ({ status: 'idle' }) },
+    voices: async () => [],
+    funloomLogin: login,
+  }))
+  const missing = await fetch(base + '/api/funloom/me')
+  assert.equal(missing.status, 401)
+  const me = await fetch(base + '/api/funloom/me', { headers: { 'x-chat-token': exchanged.chatToken } })
+  assert.equal(me.status, 200)
+  assert.deepEqual(await me.json(), { id: 'user-1', nickname: '小明', avatarUrl: 'http://neo.kurangames.cn/files/a.png' })
+})

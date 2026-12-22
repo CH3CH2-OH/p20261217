@@ -108,6 +108,11 @@ function clock(store) {
   return typeof store.now === 'function' ? store.now() : new Date()
 }
 
+function liveHostName(store) {
+  const toolsLive = store.liveSource?.() === 'tools'
+  return (toolsLive ? store.loadToolsGuhwoo().hostName : store.publicGuhwoo().hostName) || ''
+}
+
 function presentLive(store, room, catalog, now = clock(store)) {
   const schedule = store.loadSchedule()
   const aspect = store.publicGuhwoo().aspectRatio
@@ -118,9 +123,10 @@ function presentLive(store, room, catalog, now = clock(store)) {
     aspectRatio: aspect === '16:9' ? '16:9' : '9:16',
     nextStart: formatNextStart(next, schedule.timezone),
     replayUrl: schedule.replayUrl || null,
+    exitUrl: schedule.exitUrl || null,
     replays: catalog?.publicReplays?.(store.activeRoleId?.() || '') || [],
     records: store.broadcastRecords(),
-    hostName: (toolsLive ? store.loadToolsGuhwoo().hostName : store.publicGuhwoo().hostName) || '',
+    hostName: liveHostName(store),
   }
 }
 
@@ -184,7 +190,7 @@ function presentSchedule(store, scheduler) {
   }
 }
 
-export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, unlockLives = null }) {
+export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null }) {
   let roleTestLock = Promise.resolve()
   function withRoleTestLock(task) {
     const run = roleTestLock.then(task, task)
@@ -300,6 +306,12 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
       }
       if (req.method === 'GET' && url.pathname === '/api/funloom') return send(res, 200, store.publicFunloom())
       if (funloomLogin && req.method === 'GET' && url.pathname === '/api/funloom/login') return send(res, 200, funloomLogin.config())
+      if (funloomLogin && req.method === 'GET' && url.pathname === '/api/funloom/me') {
+        const token = req.headers['x-chat-token']
+        const player = funloomLogin.viewer(typeof token === 'string' ? token : '')
+        if (!player) return send(res, 401, { error: '请先登录' })
+        return send(res, 200, { id: player.id, nickname: player.nickname, avatarUrl: player.avatarUrl })
+      }
       if (funloomLogin && req.method === 'POST' && url.pathname === '/api/funloom/login') {
         return send(res, 200, await funloomLogin.exchange(await readBody(req)))
       }
@@ -326,7 +338,57 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
         const messageId = String(body.messageId || '').trim()
         const message = (room.getState().chats || []).find((item) => item.id === messageId)
         if (!message) return send(res, 404, { error: '这条弹幕已经不在了' })
-        return send(res, 200, reports.submit({ reporter: player, message, reason: body.reason }))
+        if (message.from === 'character' || !message.playerId) return send(res, 400, { error: '主播发言不能举报' })
+        return send(res, 200, reports.submit({ reporter: player, message, reason: body.reason, hostName: liveHostName(store) }))
+      }
+      if (mutes && req.method === 'GET' && url.pathname === '/api/mute') {
+        const player = funloomLogin?.viewer(chatToken(req))
+        if (!player) return send(res, 401, { error: '请先登录' })
+        return send(res, 200, mutes.current(player.id))
+      }
+      if (danmakuPrefs && req.method === 'GET' && url.pathname === '/api/danmaku-default') {
+        const player = funloomLogin?.viewer(chatToken(req))
+        if (!player) return send(res, 401, { error: '请先登录' })
+        return send(res, 200, danmakuPrefs.current(player.id))
+      }
+      if (danmakuPrefs && req.method === 'PUT' && url.pathname === '/api/danmaku-default') {
+        const player = funloomLogin?.viewer(chatToken(req))
+        if (!player) return send(res, 401, { error: '请先登录' })
+        const body = await readBody(req)
+        return send(res, 200, danmakuPrefs.save(player.id, body.itemId))
+      }
+      function presentReports() {
+        return reports.adminList().map((item) => ({
+          ...item,
+          hostName: item.hostName || liveHostName(store),
+          playerId: item.playerId || funloomLogin?.playerByNickname?.(item.nickname)?.id || '',
+        }))
+      }
+      if (reports && req.method === 'GET' && url.pathname === '/api/admin/reports') {
+        return send(res, 200, { reports: presentReports() })
+      }
+      if (mutes && req.method === 'GET' && url.pathname === '/api/admin/mutes') {
+        return send(res, 200, { mutes: mutes.list() })
+      }
+      const muteItem = url.pathname.match(/^\/api\/admin\/mutes\/([^/]+)$/)
+      if (mutes && req.method === 'DELETE' && muteItem) {
+        mutes.unmute(decodeURIComponent(muteItem[1]))
+        return send(res, 200, { mutes: mutes.list() })
+      }
+      const reportMute = url.pathname.match(/^\/api\/admin\/reports\/([^/]+)\/mute$/)
+      if (reports && mutes && req.method === 'POST' && reportMute) {
+        const report = reports.get(decodeURIComponent(reportMute[1]))
+        if (!report) return send(res, 404, { error: '这条举报已经不在了' })
+        const body = await readBody(req)
+        const target = body.target === 'reporter' ? 'reporter' : body.target === 'reported' ? 'reported' : ''
+        if (!target) return send(res, 400, { error: '请选择限制举报者或被举报者' })
+        const nickname = target === 'reporter' ? report.reporterName : report.nickname
+        const playerId = target === 'reporter'
+          ? report.reporterId
+          : (report.playerId || funloomLogin?.playerByNickname?.(report.nickname)?.id || '')
+        const muted = mutes.mute({ playerId, nickname, minutes: body.minutes, reportId: report.id })
+        const handled = reports.markHandled(report.id, { target, minutes: Number(body.minutes), nickname })
+        return send(res, 200, { report: handled, mute: muted, reports: presentReports() })
       }
       if (req.method === 'GET' && url.pathname === '/api/guhwoo') return send(res, 200, store.publicGuhwoo())
       if (req.method === 'GET' && url.pathname === '/api/live') return send(res, 200, presentLive(store, room, catalog))
@@ -471,7 +533,7 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
         return send(res, 200, { voices: await voices(saved.apiKey) })
       }
       if (assetsDir && req.method === 'GET') {
-        const pages = { '/admin': 'admin.html', '/watch': 'watch.html', '/': 'watch.html' }
+        const pages = { '/admin': 'admin.html', '/watch': 'watch.html', '/dlm': 'dlm.html', '/': 'watch.html' }
         const relative = pages[url.pathname] || url.pathname.replace(/^[/\\]+/, '')
         const root = path.resolve(assetsDir)
         const file = path.resolve(root, relative)

@@ -15,6 +15,8 @@ import { createRecordingCatalog } from './recordingCatalog.js'
 import { convertFinishedFlvs } from './recordMp4.js'
 import { closeQueuedSessions, unlockLiveSessions } from './liveSessions.js'
 import { createReportStore } from './reportStore.js'
+import { createMuteStore } from './muteStore.js'
+import { createDanmakuPrefStore } from './danmakuPrefStore.js'
 import { shouldSaveLive } from './recordPolicy.js'
 import { createTencentModeratorFromStore } from './tencentModeration.js'
 
@@ -32,6 +34,8 @@ const recordDir = path.join(root, 'data', 'recordings')
 const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'data', 'recordingChoices.json') })
 convertFinishedFlvs({ recordDir, catalog })
 const reports = createReportStore({ dataDir: path.join(root, 'data') })
+const mutes = createMuteStore({ dataDir: path.join(root, 'data') })
+const danmakuPrefs = createDanmakuPrefStore({ dataDir: path.join(root, 'data') })
 const relay = await startRelay({
   rtmpPort,
   httpPort: mediaHttpPort,
@@ -132,6 +136,7 @@ scheduler.start()
 let broadcastOpen = false
 let broadcastStartedAt = 0
 room.subscribe((event) => {
+  if (event.type === 'session.closed') store.holdLiveAfterLimit(event.reason)
   if (event.type !== 'live.state') return
   if (event.status === 'live' && !broadcastOpen) {
     broadcastOpen = true
@@ -177,6 +182,8 @@ const server = createApp({
   },
   catalog,
   reports,
+  mutes,
+  danmakuPrefs,
   unlockLives: () => unlockLiveSessions({
     store,
     room,
@@ -194,6 +201,7 @@ const hub = attachHub(server, {
   collectDanmaku: (token, body) => shop.collectDanmaku(token, body),
   releaseDanmaku: (token, body) => shop.releaseDanmaku(token, body),
   moderateChat: (text, dataId) => moderator.review(text, dataId),
+  chatMute: (playerId) => mutes.current(playerId),
 })
 kickAccount = hub.kickAccount
 billing.read = (line) => hub.readDanmaku(line)

@@ -612,6 +612,50 @@ test('role voice stays separate from the opening line', () => {
   assert.equal(store.roleDetail(roleId).openingVoice, '换一句开场白')
 })
 
+test('live configs carry the role opening line and duration limit', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret', testApiKey: 'gw_live_testkey' })
+  store.saveGuhwoo({
+    hostName: 'Dev', image: 'https://example.com/tools.png', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10',
+  })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, {
+    hostName: '琳',
+    image: 'https://example.com/lin.png',
+    description: '外貌',
+    persona: '主持',
+    voice: '温柔女声',
+    openingVoice: '坐吧。今晚想聊些什么？',
+    maxDurationSeconds: 120,
+    gender: '女', published: true, active: true,
+    faces: [{ name: '差分1', image: 'data:image/png;base64,aGVsbG8=', opening: true }],
+  })
+  assert.equal(store.loadOfficialGuhwoo().openingVoice, '坐吧。今晚想聊些什么？')
+  assert.equal(store.loadOfficialGuhwoo().maxDurationSeconds, 120)
+  assert.equal(store.roleTestConfig(roleId).openingVoice, '坐吧。今晚想聊些什么？')
+  assert.equal(store.roleTestConfig(roleId).maxDurationSeconds, 120)
+})
+
+test('reaching the role duration limit holds the current live window', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({
+    dataDir: path.join(root, 'data'),
+    projectRoot: root,
+    now: () => new Date('2026-12-22T08:03:00Z'),
+  })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, {
+    hostName: '琳', image: 'https://example.com/lin.png', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true,
+  })
+  store.saveTempLive({ source: 'role', roleId, startAt: '2026-12-22T16:03', endAt: '2026-12-22T17:03' })
+  store.holdLiveAfterLimit('idle_timeout')
+  assert.equal(store.loadSchedule().tempLive.stopped, false)
+  store.holdLiveAfterLimit('max_duration')
+  assert.equal(store.loadSchedule().tempLive.stopped, true)
+})
+
 test('copying a role does not share later face edits with the source', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
@@ -1011,6 +1055,16 @@ test('tms save keeps the previous secret key when the input is blank', () => {
   store.saveTms({ enabled: true, secretId: 'AKIDexample', secretKey: '', bizType: 'live_chat', region: 'ap-shanghai' })
   assert.equal(store.loadTms().secretKey, 'tencent-secret-key')
   assert.equal(store.adminTms().region, 'ap-shanghai')
+})
+
+test('schedule keeps a watch return address and a later save without it does not clear it', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveSchedule({ enabled: false, startTime: '09:00', endTime: '22:00', exitUrl: 'http://example.com/back' })
+  assert.equal(store.loadSchedule().exitUrl, 'http://example.com/back')
+  store.saveSchedule({ enabled: false, startTime: '09:00', endTime: '22:00' })
+  assert.equal(store.loadSchedule().exitUrl, 'http://example.com/back')
+  assert.throws(() => store.saveSchedule({ enabled: false, startTime: '09:00', endTime: '22:00', exitUrl: 'ftp://example.com' }), /返回地址必须是 http 或 https/)
 })
 
 test('tms cannot enable without secret id, secret key and biz type', () => {

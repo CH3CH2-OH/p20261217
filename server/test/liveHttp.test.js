@@ -49,6 +49,7 @@ async function start(viewer = () => null, extra = {}) {
     now: extra.now,
     virtualOnline: extra.virtualOnline,
     moderateChat: extra.moderateChat,
+    chatMute: extra.chatMute,
   })
   billing.read = (line) => hub.readDanmaku?.(line)
   billing.ret = (line) => hub.returnDanmaku?.(line)
@@ -157,6 +158,36 @@ test('a guest sees the public chat and only a logged-in viewer can speak', async
   assert.equal(chat.text, '大家好')
   guest.close()
   speaker.close()
+})
+
+test('logging in after watching as a guest still receives the current public chat and host caption', async () => {
+  const { base } = await start((token) => {
+    if (token === 'token-1') return { id: 'user-1', nickname: '小明', avatarUrl: 'https://cdn.example/a.png' }
+    if (token === 'token-2') return { id: 'user-2', nickname: '小红', avatarUrl: 'https://cdn.example/b.png' }
+    return null
+  }, { autoSpeak: true })
+  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
+  const guest = await openSocket(base)
+  const speaker = await openSocket(base)
+  guest.send(JSON.stringify({ type: 'watch' }))
+  speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
+  await Promise.all([nextMessage(guest), nextMessage(speaker)])
+  speaker.send(JSON.stringify({ type: 'chat', text: '登录前还在' }))
+  await waitFor(guest, 'speech')
+  guest.close()
+  const member = await openSocket(base)
+  try {
+    const joined = waitFor(member, 'live.state')
+    member.send(JSON.stringify({ type: 'hello', chatToken: 'token-2' }))
+    const state = await joined
+    assert.equal(state.caption, '回应')
+    assert.equal(state.replyTo?.text, '登录前还在')
+    assert.equal(state.chats.some((item) => item.text === '登录前还在'), true)
+    assert.equal(state.chats.some((item) => item.from === 'character' && item.text === '回应'), true)
+  } finally {
+    speaker.close()
+    member.close()
+  }
 })
 
 test('the room reports who is watching and drops them when they leave', async () => {
@@ -1073,6 +1104,36 @@ test('moderation failure still broadcasts the comment', async () => {
     assert.equal((await chatPromise).text, '审核挂了也要发出')
   } finally {
     guest.close()
+    speaker.close()
+  }
+})
+
+test('a muted viewer cannot send chat or paid danmaku', async () => {
+  const quotes = []
+  const { base } = await start((token) => token === 'token-1' ? { id: 'user-1', nickname: '小明', avatarUrl: '' } : null, {
+    chatMute: (playerId) => playerId === 'user-1'
+      ? { muted: true, notice: '禁止发言 10分钟，原因：因发言不当，被其他用户举报弹幕' }
+      : { muted: false },
+    quoteDanmaku: async (token, body) => {
+      quotes.push(body)
+      return { balance: 70, currency: 'diamonds', tier: 'green', seconds: 90, price: 30, name: '绿色弹幕' }
+    },
+    collectDanmaku: async () => ({ balance: 70, currency: 'diamonds', tier: 'green', seconds: 90, price: 30, name: '绿色弹幕' }),
+    releaseDanmaku: async () => ({ balance: 100, currency: 'diamonds' }),
+  })
+  await fetch(base + '/api/live', { method: 'POST' })
+  const speaker = await openSocket(base)
+  speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
+  await nextMessage(speaker)
+  const denied = waitFor(speaker, 'error')
+  try {
+    speaker.send(JSON.stringify({ type: 'chat', text: '大家好' }))
+    assert.equal((await denied).error, '禁止发言 10分钟，原因：因发言不当，被其他用户举报弹幕')
+    const paidDenied = waitFor(speaker, 'error')
+    speaker.send(JSON.stringify({ type: 'chat', text: '付费弹幕', itemId: 'green-1', idempotencyKey: 'muted-danmaku' }))
+    assert.equal((await paidDenied).error, '禁止发言 10分钟，原因：因发言不当，被其他用户举报弹幕')
+    assert.equal(quotes.length, 0)
+  } finally {
     speaker.close()
   }
 })

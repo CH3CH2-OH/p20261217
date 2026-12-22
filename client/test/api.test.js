@@ -40,6 +40,25 @@ test('recording library reads grouped admin recordings', async () => {
   assert.equal(calls[0], 'http://localhost:3000/api/admin/recordings')
 })
 
+test('report review uses the admin mute route', async () => {
+  const calls = []
+  const client = api('http://localhost:3000', () => 'secret', async (url, options) => {
+    calls.push([url, options.method, options.body])
+    return { ok: true, json: async () => ({ reports: [] }) }
+  })
+  await client.getReports()
+  await client.muteReport('r1', { target: 'reported', minutes: 10 })
+  await client.getMutes()
+  await client.unmute('p/2')
+  assert.equal(calls[0][0], 'http://localhost:3000/api/admin/reports')
+  assert.equal(calls[1][0], 'http://localhost:3000/api/admin/reports/r1/mute')
+  assert.equal(calls[1][1], 'POST')
+  assert.match(calls[1][2], /reported/)
+  assert.equal(calls[2][0], 'http://localhost:3000/api/admin/mutes')
+  assert.equal(calls[3][0], 'http://localhost:3000/api/admin/mutes/p%2F2')
+  assert.equal(calls[3][1], 'DELETE')
+})
+
 test('tms save uses the admin bearer token', async () => {
   const calls = []
   const client = api('http://localhost:3000', () => 'secret', async (url, options) => {

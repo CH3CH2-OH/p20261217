@@ -1,11 +1,13 @@
 import { callbackProblem, displayName, viewerExternalUserId } from './funloom.js'
-import { danmakuDetailBox, danmakuDetailCopy, danmakuEntry, danmakuFlyPoint, danmakuPrice, danmakuProgress, danmakuRemain, mineCardCopy, mineStillVisible, tierChoiceCopy, tierDurationCopy } from './danmakuOrder.js'
+import { danmakuDetailBox, danmakuDetailCopy, danmakuEntry, danmakuFlyPoint, danmakuPrice, danmakuProgress, danmakuRemain, defaultDanmakuCopy, mineCanDelete, mineCardCopy, minePage, mineStillVisible, tierChoiceCopy, tierDurationCopy } from './danmakuOrder.js'
 import { diamondLabel, giftCaption } from './giftCopy.js'
 import { kkAmount } from './kkAmount.js'
 import { openRoomSocket } from './room.js'
 import { createChatKey } from './chatKey.js'
 import { reportedLine } from './reportCopy.js'
+import { muteNotice } from './muteCopy.js'
 import { closedReason } from './whep.js'
+import { openLiveSound, unlockLiveSound } from './liveSound.js'
 
 type PlatformPlayback = { supported?: boolean, play: () => void, stop: () => void }
 let streamPlayer: Promise<{ playPlatformStream: (video: HTMLVideoElement, url: string, options?: Record<string, unknown>) => PlatformPlayback }> | null = null
@@ -16,8 +18,9 @@ function loadStreamPlayer() {
 
 const gate = document.querySelector<HTMLElement>('#gate')!
 const loginError = document.querySelector<HTMLElement>('#login-error')!
-const logoutButton = document.querySelector<HTMLButtonElement>('#logout')!
 const loginDialog = document.querySelector<HTMLElement>('#login-dialog')!
+const lobbyBack = document.querySelector<HTMLButtonElement>('#lobby-back')!
+const roomBack = document.querySelector<HTMLButtonElement>('#room-back')!
 const loginDialogError = document.querySelector<HTMLElement>('#login-dialog-error')!
 const loginGo = document.querySelector<HTMLButtonElement>('#login-go')!
 const kickDialog = document.querySelector<HTMLElement>('#kick-dialog')!
@@ -29,7 +32,7 @@ const avatar = document.querySelector<HTMLImageElement>('#avatar')!
 const name = document.querySelector<HTMLElement>('#name')!
 const stage = document.querySelector<HTMLElement>('#stage')!
 const video = document.querySelector<HTMLVideoElement>('#video')!
-const unmute = document.querySelector<HTMLButtonElement>('#unmute')!
+const soundUnlock = unlockLiveSound(video, document)
 const lobby = document.querySelector<HTMLElement>('#lobby')!
 const nextStart = document.querySelector<HTMLElement>('#next-start')!
 const statViewers = document.querySelector<HTMLElement>('#stat-viewers')!
@@ -257,6 +260,8 @@ const tierSheet = document.querySelector<HTMLElement>('#tier-sheet')!
 const tierGrid = document.querySelector<HTMLElement>('#tier-grid')!
 const tierEmpty = document.querySelector<HTMLElement>('#tier-empty')!
 const tierSummary = document.querySelector<HTMLElement>('#tier-summary')!
+const tierDefaultToast = document.querySelector<HTMLElement>('#tier-default-toast')!
+let tierDefaultToastTimer = 0
 
 const playerKey = 'live.funloom.player'
 const stateKey = 'live.funloom.state'
@@ -274,15 +279,58 @@ let outgoing: { text: string, danmaku: { tier: string, seconds: number, name: st
 let tiers: { itemId: string, name: string, exchangePrice: number, seconds: number }[] = []
 let selectedTierId = ''
 let skipChargeConfirm = false
+let muteUntil = 0
+let defaultDanmakuId = ''
 
 function selectedTier() {
   return tiers.find((item) => item.itemId === selectedTierId) || null
 }
 
+function mutedNow() {
+  return muteUntil > Date.now()
+}
+
+function mutePrompt() {
+  return muteNotice(Math.max(0, muteUntil - Date.now()))
+}
+
+function showMutePrompt() {
+  error.textContent = mutePrompt()
+}
+
+async function refreshMute() {
+  if (!player?.chatToken) {
+    muteUntil = 0
+    return
+  }
+  try {
+    const response = await fetch('/api/mute', { headers: { 'x-chat-token': player.chatToken } })
+    const body = await response.json().catch(() => ({}))
+    muteUntil = body.muted && Number(body.until) ? Number(body.until) : 0
+  } catch {
+    /* 保留上一次禁言状态 */
+  }
+}
+
+function blockIfMuted() {
+  if (!mutedNow()) return false
+  if (input.value) input.value = ''
+  setTierOpen(false)
+  showMutePrompt()
+  syncSendLabel()
+  return true
+}
+
+async function guardMuted() {
+  await refreshMute()
+  updateComposer()
+  return blockIfMuted()
+}
+
 function syncSendLabel() {
   const hasText = Boolean(input.value.trim())
   send.textContent = tierChosen ? '发送' : '选档'
-  send.disabled = sending || (tierChosen && !hasText)
+  send.disabled = sending || (!mutedNow() && tierChosen && !hasText)
   const item = tierChosen ? selectedTier() : null
   if (!item) {
     tierPicked.hidden = true
@@ -310,33 +358,102 @@ function tierSummaryText(item: { name: string, exchangePrice: number }) {
   return `${item.name} · ${diamondLabel(item.exchangePrice)}`
 }
 
+function showTierDefaultToast(item: { name: string, exchangePrice: number }) {
+  tierDefaultToast.textContent = defaultDanmakuCopy({ name: item.name, price: item.exchangePrice })
+  tierDefaultToast.hidden = false
+  window.clearTimeout(tierDefaultToastTimer)
+  tierDefaultToastTimer = window.setTimeout(() => { tierDefaultToast.hidden = true }, 4000)
+}
+
+function applyDefaultDanmaku() {
+  if (!player?.chatToken) return false
+  if (tierChosen && selectedTier()) return true
+  const item = tiers.find((entry) => entry.itemId === defaultDanmakuId)
+  if (!item) return false
+  selectedTierId = item.itemId
+  tierChosen = true
+  syncSendLabel()
+  return true
+}
+
+async function loadDefaultDanmaku() {
+  if (!player?.chatToken) {
+    defaultDanmakuId = ''
+    return
+  }
+  try {
+    const response = await fetch('/api/danmaku-default', { headers: { 'x-chat-token': player.chatToken } })
+    const body = await response.json().catch(() => ({}))
+    defaultDanmakuId = response.ok && typeof body.itemId === 'string' ? body.itemId : ''
+  } catch {
+    /* 保留上一次默认档位 */
+  }
+}
+
+async function saveDefaultDanmaku(itemId: string) {
+  defaultDanmakuId = itemId
+  if (!player?.chatToken) return
+  try {
+    const response = await fetch('/api/danmaku-default', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-chat-token': player.chatToken },
+      body: JSON.stringify({ itemId }),
+    })
+    const body = await response.json().catch(() => ({}))
+    if (response.ok && typeof body.itemId === 'string') defaultDanmakuId = body.itemId
+  } catch {
+    /* 本次仍按刚选的默认档位发送 */
+  }
+}
+
+async function syncDefaultDanmaku() {
+  await loadDefaultDanmaku()
+  applyDefaultDanmaku()
+  if (!tierSheet.hidden) renderTiers()
+}
+
 function renderTiers() {
   const selected = tiers.find((item) => item.itemId === selectedTierId) || tiers[0]
   selectedTierId = selected?.itemId || ''
   if (!selected) tierChosen = false
   tierSummary.textContent = selected ? tierSummaryText(selected) : ''
   tierEmpty.hidden = tiers.length > 0
+  const defaultId = defaultDanmakuId
   tierGrid.replaceChildren()
   for (const item of tiers) {
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.className = 'tier-card'
-    button.dataset.tier = tierTone(item.name)
-    button.dataset.itemId = item.itemId
-    button.dataset.summary = tierSummaryText(item)
-    if (item.itemId === selectedTierId) button.classList.add('is-selected')
+    const card = document.createElement('div')
+    card.className = 'tier-card'
+    card.dataset.tier = tierTone(item.name)
+    card.dataset.itemId = item.itemId
+    card.dataset.summary = tierSummaryText(item)
+    card.setAttribute('role', 'button')
+    card.tabIndex = 0
+    if (item.itemId === selectedTierId) card.classList.add('is-selected')
+    const body = document.createElement('span')
+    body.className = 'tier-card-body'
+    const heading = document.createElement('span')
+    heading.className = 'tier-card-title'
+    const title = document.createElement('strong')
+    title.textContent = item.name
     const mark = document.createElement('span')
     mark.className = 'tier-mark'
     mark.textContent = '✓'
-    const title = document.createElement('strong')
-    title.textContent = item.name
+    heading.append(title, mark)
     const price = document.createElement('span')
     price.textContent = diamondLabel(item.exchangePrice)
     const duration = document.createElement('span')
     duration.className = 'tier-meta'
     duration.textContent = tierDurationCopy(item.seconds)
-    button.append(mark, title, price, duration)
-    tierGrid.append(button)
+    body.append(heading, price, duration)
+    const label = document.createElement('label')
+    label.className = 'tier-default'
+    const box = document.createElement('input')
+    box.type = 'checkbox'
+    box.dataset.itemId = item.itemId
+    box.checked = item.itemId === defaultId
+    label.append(box, document.createTextNode('默认'))
+    card.append(body, label)
+    tierGrid.append(card)
   }
   syncSendLabel()
 }
@@ -351,6 +468,8 @@ async function loadTiers() {
     if (selectedTierId && !tiers.some((item) => item.itemId === selectedTierId)) selectedTierId = ''
     tierEmpty.textContent = '还没有启用的弹幕'
     renderTiers()
+    applyDefaultDanmaku()
+    if (player?.chatToken) void syncDefaultDanmaku()
   } catch (reason) {
     tiers = []
     renderTiers()
@@ -362,13 +481,19 @@ async function loadTiers() {
 function updateComposer() {
   const signedIn = Boolean(player?.chatToken)
   input.disabled = !signedIn
-  input.placeholder = signedIn ? '说点什么…' : '请先登录后再发言'
+  input.readOnly = signedIn && mutedNow()
+  input.placeholder = !signedIn ? '请先登录后再发言' : mutedNow() ? '禁止发言' : '说点什么…'
   syncSendLabel()
 }
 
 function setScOpen(open: boolean) {
   scSheet.hidden = !open
   scButton.setAttribute('aria-expanded', open ? 'true' : 'false')
+  closeMineSwipe()
+  if (open) {
+    minePageIndex = 0
+    renderMine()
+  }
 }
 
 function setTierOpen(open: boolean) {
@@ -390,7 +515,7 @@ function chosenDanmaku() {
 
 type MineDanmaku = {
   id: string
-  tier: 'blue' | 'green' | 'yellow' | 'red'
+  tier: 'blue' | 'green' | 'yellow' | 'red' | 'plain'
   name: string
   text: string
   seconds: number
@@ -400,15 +525,40 @@ type MineDanmaku = {
 }
 const mineList = document.querySelector<HTMLElement>('#mine-list')!
 const mineEmpty = document.querySelector<HTMLElement>('#mine-empty')!
+const minePager = document.querySelector<HTMLElement>('#mine-pager')!
+const minePrev = document.querySelector<HTMLButtonElement>('#mine-prev')!
+const mineNext = document.querySelector<HTMLButtonElement>('#mine-next')!
+const minePageLabel = document.querySelector<HTMLElement>('#mine-page')!
 const mines: MineDanmaku[] = []
+let minePageIndex = 0
+const mineDeleteWidth = 72
+let openMineKey = ''
+let mineDrag: { row: HTMLElement, card: HTMLElement, startX: number, startY: number, origin: number, offset: number, pointerId: number, locked: boolean } | null = null
+
+function mineKey(item: MineDanmaku) {
+  return item.id || `${item.sentAt}:${item.text}`
+}
+
+function closeMineSwipe() {
+  const row = mineList.querySelector<HTMLElement>('.mine-swipe.is-open, .mine-swipe.is-dragging')
+  row?.classList.remove('is-open', 'is-dragging')
+  row?.querySelector<HTMLElement>('.mine-card')?.style.removeProperty('transform')
+  openMineKey = ''
+}
 
 function renderMine(now = Date.now()) {
   for (let index = mines.length - 1; index >= 0; index -= 1) {
     if (!mineStillVisible(mines[index], now)) mines.splice(index, 1)
   }
+  const view = minePage(mines, minePageIndex)
+  minePageIndex = view.page
   mineList.replaceChildren()
   mineEmpty.hidden = mines.length > 0
-  for (const item of mines) {
+  minePager.hidden = view.pages <= 1
+  minePrev.disabled = view.page <= 0
+  mineNext.disabled = view.page >= view.pages - 1
+  minePageLabel.textContent = `${view.page + 1}/${view.pages}`
+  for (const item of view.items) {
     const copy = mineCardCopy(item, now)
     const card = document.createElement('article')
     card.className = 'mine-card'
@@ -418,22 +568,51 @@ function renderMine(now = Date.now()) {
     const body = document.createElement('p')
     body.textContent = copy.text
     card.append(heading, body)
-    mineList.append(card)
+    if (!mineCanDelete(item)) {
+      mineList.append(card)
+      continue
+    }
+    const row = document.createElement('div')
+    row.className = 'mine-swipe'
+    row.dataset.key = mineKey(item)
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.className = 'mine-delete'
+    remove.textContent = '删除'
+    row.append(remove, card)
+    if (openMineKey && openMineKey === row.dataset.key) {
+      row.classList.add('is-open')
+      card.style.transform = `translateX(-${mineDeleteWidth}px)`
+    }
+    mineList.append(row)
   }
 }
 
-function rememberMine(danmaku: { id?: string, tier: string, seconds: number, name: string, price: number }, text: string) {
-  if (danmaku.tier !== 'blue' && danmaku.tier !== 'green' && danmaku.tier !== 'yellow' && danmaku.tier !== 'red') return
+function deleteMine(key: string) {
+  const index = mines.findIndex((item) => mineKey(item) === key && mineCanDelete(item))
+  if (index < 0) return
+  mines.splice(index, 1)
+  if (openMineKey === key) openMineKey = ''
+  renderMine()
+}
+
+function rememberMine(danmaku: { id?: string, tier: string, seconds: number, name: string, price: number }, text: string, sentAt = Date.now()) {
+  const id = danmaku.id || ''
+  if (id && mines.some((item) => item.id === id)) return
+  const tier = danmaku.tier === 'blue' || danmaku.tier === 'green' || danmaku.tier === 'yellow' || danmaku.tier === 'red'
+    ? danmaku.tier
+    : 'plain'
   mines.unshift({
-    id: danmaku.id || '',
-    tier: danmaku.tier,
-    name: danmaku.name || 'SC',
+    id,
+    tier,
+    name: danmaku.name || (tier === 'plain' ? '普通弹幕' : 'SC'),
     text,
     seconds: danmaku.seconds,
     price: danmaku.price,
-    sentAt: Date.now(),
+    sentAt: Number.isFinite(sentAt) ? sentAt : Date.now(),
     status: 'waiting',
   })
+  minePageIndex = 0
   renderMine()
 }
 
@@ -566,7 +745,7 @@ screenList.addEventListener('click', (event) => {
     return
   }
   const line = (event.target as Element).closest<HTMLElement>('li')
-  if (!line || line.dataset.kind === 'gift') {
+  if (!line || line.dataset.kind === 'gift' || line.dataset.from === 'character') {
     hideReportChip()
     return
   }
@@ -600,8 +779,12 @@ window.setInterval(() => {
   if (openChip) paintOpenDanmaku(now)
 }, 250)
 
+const danmakuIds = new Set<string>()
+
 function addDanmaku(event: { id?: string, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number }, source?: HTMLElement) {
   if (event.tier !== 'blue' && event.tier !== 'green' && event.tier !== 'yellow' && event.tier !== 'red') return
+  if (event.id && (danmakuIds.has(event.id) || danmakuTrack.querySelector(`[data-id="${CSS.escape(event.id)}"]`))) return
+  if (event.id) danmakuIds.add(event.id)
   const sentAt = Number.isFinite(event.sentAt) ? Number(event.sentAt) : Date.now()
   const stay = Number.isInteger(event.seconds) ? event.seconds : 0
   if (danmakuRemain(stay, sentAt, Date.now()) === 0) return
@@ -744,6 +927,7 @@ function removePosted(id: string) {
     if (node === reportLine) hideReportChip()
     node.remove()
   }
+  danmakuIds.delete(id)
   collapseDanmakuIfEmpty()
 }
 
@@ -753,6 +937,7 @@ function clearLiveRoom() {
   closeReportSheet()
   reportToast.hidden = true
   danmakuTrack.replaceChildren()
+  danmakuIds.clear()
   danmakuTrack.style.paddingRight = ''
   closeDanmaku()
   collapseDanmakuIfEmpty()
@@ -760,6 +945,23 @@ function clearLiveRoom() {
   captionContext.hidden = true
   captionContext.textContent = ''
   captionBody.textContent = ''
+}
+
+function restoreLiveRoom(event: { caption?: string, hostName?: string, replyTo?: { id?: string, nickname?: string, text?: string } | null, chats?: { id?: string, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, from?: string, playerId?: string }[] }) {
+  for (const line of event.chats || []) {
+    const item = addScreen({ id: line.id, nickname: line.nickname, text: line.text || '', tier: line.tier, from: line.from })
+    addDanmaku(line, item)
+    if (line.from !== 'character' && player?.id && line.playerId === player.id) {
+      rememberMine({
+        id: line.id || '',
+        tier: line.tier || '',
+        seconds: Number.isInteger(line.seconds) ? line.seconds : 0,
+        name: '',
+        price: kkAmount(line.price) ?? 0,
+      }, line.text || '', Number(line.sentAt))
+    }
+  }
+  if (event.caption) showCaption({ say: event.caption, hostName: event.hostName, replyTo: event.replyTo })
 }
 
 function hideReportChip() {
@@ -783,7 +985,7 @@ function showReportToast() {
 }
 
 function openReportSheet() {
-  if (!reportLine) return
+  if (!reportLine || reportLine.dataset.from === 'character') return
   if (!requireLogin()) return
   reporting = {
     id: reportLine.dataset.id || '',
@@ -825,10 +1027,15 @@ async function submitReport() {
   }
 }
 
-function addScreen(event: { id?: string, nickname?: string, text: string, tier?: string, kind?: string }) {
+function addScreen(event: { id?: string, nickname?: string, text: string, tier?: string, kind?: string, from?: string }) {
+  if (event.id) {
+    const existing = screenList.querySelector<HTMLElement>(`[data-id="${CSS.escape(event.id)}"]`)
+    if (existing) return existing
+  }
   const item = document.createElement('li')
   if (event.id) item.dataset.id = event.id
   item.dataset.kind = event.kind === 'gift' ? 'gift' : 'chat'
+  item.dataset.from = event.from === 'character' ? 'character' : 'viewer'
   item.dataset.nickname = event.nickname || '玩家'
   item.dataset.text = event.text
   if (event.tier === 'blue' || event.tier === 'green' || event.tier === 'yellow' || event.tier === 'red') item.dataset.tier = event.tier
@@ -848,19 +1055,9 @@ function addScreen(event: { id?: string, nickname?: string, text: string, tier?:
 }
 
 function openSound() {
-  video.muted = false
-  const playing = video.play()
-  if (!playing || typeof playing.then !== 'function') {
-    unmute.hidden = true
-    return
-  }
-  playing.then(() => {
-    unmute.hidden = true
-  }).catch((reason: { name?: string }) => {
-    if (reason?.name !== 'NotAllowedError') return
-    video.muted = true
-    unmute.hidden = false
-    video.play().catch(() => {})
+  void openLiveSound(video).then((opened: boolean) => {
+    if (opened) soundUnlock.disarm()
+    else soundUnlock.arm()
   })
 }
 
@@ -869,7 +1066,7 @@ function play(playbackUrl: string) {
   let active = true
   stopPlayback = () => { active = false }
   status.textContent = '正在等待画面'
-  unmute.hidden = true
+  soundUnlock.disarm()
   void loadStreamPlayer().then(({ playPlatformStream }) => {
     if (!active || playingUrl !== playbackUrl) return
     const playback = playPlatformStream(video, playbackUrl, {
@@ -880,10 +1077,8 @@ function play(playbackUrl: string) {
     })
     if (!playback.supported) {
       status.textContent = '当前浏览器不能播放平台转发的直播流'
-      unmute.hidden = true
       return
     }
-    openSound()
     const cancel = stopPlayback
     stopPlayback = () => {
       active = false
@@ -976,7 +1171,7 @@ const bootText = boot.querySelector('p')!
 let roomStatus = ''
 let lobbyReplayKey = ''
 
-function showLobby(body: { status?: string, aspectRatio?: string, hostName?: string, nextStart?: string | null, replayUrl?: string | null, replays?: { url: string, startedAt?: string, title?: string, seconds?: number, kind?: string }[], records?: { startedAt: string, endedAt: string, seconds: number, viewers?: number, chats?: number }[] }) {
+function showLobby(body: { status?: string, aspectRatio?: string, hostName?: string, nextStart?: string | null, replayUrl?: string | null, exitUrl?: string | null, replays?: { url: string, startedAt?: string, title?: string, seconds?: number, kind?: string }[], records?: { startedAt: string, endedAt: string, seconds: number, viewers?: number, chats?: number }[] }) {
   const label = body.hostName || '主播'
   hostName.textContent = label
   const aspect = body.aspectRatio === '16:9' ? '16:9' : '9:16'
@@ -1172,12 +1367,6 @@ function refreshLobby() {
     })
 }
 
-unmute.addEventListener('click', () => {
-  video.muted = false
-  unmute.hidden = true
-  video.play().catch(() => {})
-})
-
 function showCaption(event: { say?: string, hostName?: string, replyTo?: { id?: string, nickname?: string, text?: string } | null, start?: number, end?: number }) {
   const say = event.say || ''
   if (!say) {
@@ -1196,11 +1385,11 @@ function showCaption(event: { say?: string, hostName?: string, replyTo?: { id?: 
   caption.hidden = false
 }
 
-function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?: string, replyTo?: { id?: string, nickname?: string, text?: string } | null, start?: number, end?: number, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, error?: string, reason?: string, status?: string, playbackUrl?: string, count?: number, viewers?: { nickname?: string, avatarUrl?: string }[], name?: string, emoji?: string, balance?: number, currency?: string }) {
+function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?: string, replyTo?: { id?: string, nickname?: string, text?: string } | null, start?: number, end?: number, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, error?: string, reason?: string, status?: string, playbackUrl?: string, caption?: string, chats?: { id?: string, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, from?: string }[], count?: number, viewers?: { nickname?: string, avatarUrl?: string }[], name?: string, emoji?: string, balance?: number, currency?: string, from?: string }) {
   if (event.type === 'audience') showAudience(event)
   if (event.type === 'speech') showCaption(event)
   if (event.type === 'chat') {
-    const line = addScreen({ id: event.id, nickname: event.nickname, avatarUrl: event.avatarUrl, text: event.text || '', tier: event.tier })
+    const line = addScreen({ id: event.id, nickname: event.nickname, avatarUrl: event.avatarUrl, text: event.text || '', tier: event.tier, from: event.from })
     addDanmaku(event, line)
   }
   if ((event.type === 'chat.removed' || event.type === 'danmaku.removed') && event.id) removePosted(event.id)
@@ -1239,12 +1428,12 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
     outgoing = null
     if (typeof event.balance === 'number') showBalance(event.balance)
     syncSendLabel()
+    if (String(event.error || '').startsWith('禁止发言')) {
+      void refreshMute().then(() => updateComposer())
+    }
     if (event.error === '请先完成登录' && player) {
       if (!kickDialog.hidden) return
-      showGuest()
-      loginError.textContent = '登录已失效，请重新登录'
-      error.textContent = ''
-      openLoginDialog()
+      location.replace('/dlm?funloom=1')
     } else {
       error.textContent = event.error || ''
     }
@@ -1254,7 +1443,7 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
     playingUrl = ''
     stopPlayback?.()
     stopPlayback = null
-    unmute.hidden = true
+    soundUnlock.disarm()
     video.muted = true
     status.textContent = closedReason(event.reason)
     caption.hidden = true
@@ -1264,7 +1453,10 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
   if (event.type === 'live.state') {
     const onAir = event.status === 'live' || event.status === 'starting'
     const wasOnAir = roomStatus === 'live' || roomStatus === 'starting'
-    if (onAir && !wasOnAir) clearLiveRoom()
+    if (onAir && !wasOnAir) {
+      clearLiveRoom()
+      restoreLiveRoom(event)
+    }
     roomStatus = event.status || ''
     live = event.status === 'live' && Boolean(event.playbackUrl)
     if (live && event.playbackUrl && playingUrl !== event.playbackUrl) {
@@ -1275,7 +1467,7 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
       playingUrl = ''
       stopPlayback?.()
       stopPlayback = null
-      unmute.hidden = true
+      soundUnlock.disarm()
       video.muted = true
       status.textContent = event.status === 'starting' ? '正在开播' : ''
     }
@@ -1287,6 +1479,7 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
 function connect() {
   socket?.close()
   queuedSend = false
+  roomStatus = ''
   socket = openRoomSocket(player, onRoomEvent, {
     onStatus(status: string) {
       if (status === 'open' && error.textContent === '连接已断开，正在重连') error.textContent = ''
@@ -1305,23 +1498,27 @@ function connect() {
 
 function showGuest() {
   sessionStorage.removeItem(playerKey)
+  localStorage.removeItem(playerKey)
   player = null
   identity.hidden = true
-  logoutButton.hidden = true
   gate.hidden = false
   walletRow.hidden = true
   closeKickDialog()
   tierChosen = false
   selectedTierId = ''
+  defaultDanmakuId = ''
+  muteUntil = 0
   updateComposer()
   connect()
 }
 
 function showPlayer(next: { id: string, nickname: string, avatarUrl: string, chatToken: string }) {
+  const raw = JSON.stringify(next)
+  sessionStorage.setItem(playerKey, raw)
+  localStorage.setItem(playerKey, raw)
   player = next
   gate.hidden = true
   closeLoginDialog()
-  logoutButton.hidden = false
   loginError.textContent = ''
   identity.hidden = false
   const label = displayName(player)
@@ -1337,14 +1534,18 @@ function showPlayer(next: { id: string, nickname: string, avatarUrl: string, cha
   updateComposer()
   connect()
   refreshWallet()
+  void syncDefaultDanmaku()
+  void refreshMute().then(() => updateComposer())
 }
 
 function storedPlayer() {
-  try {
-    const value = JSON.parse(sessionStorage.getItem(playerKey) || '')
-    if (value && typeof value.id === 'string' && typeof value.chatToken === 'string') return value
-  } catch {
-    /* 没有已保存的登录 */
+  for (const store of [localStorage, sessionStorage]) {
+    try {
+      const value = JSON.parse(store.getItem(playerKey) || '')
+      if (value && typeof value.id === 'string' && typeof value.chatToken === 'string') return value
+    } catch {
+      /* 没有已保存的登录 */
+    }
   }
   return null
 }
@@ -1458,18 +1659,22 @@ loginGo.addEventListener('click', () => { void startLogin() })
 loginDialog.addEventListener('click', (event) => event.stopPropagation())
 kickOk.addEventListener('click', () => {
   closeKickDialog()
-  showGuest()
+  location.replace('/dlm?funloom=1')
 })
 kickDialog.addEventListener('click', (event) => event.stopPropagation())
 composer.addEventListener('click', (event) => {
-  if (requireLogin()) return
-  event.preventDefault()
+  if (!requireLogin()) {
+    event.preventDefault()
+    return
+  }
+  if (mutedNow() || input.readOnly) {
+    event.preventDefault()
+    void guardMuted()
+  }
 })
 
-logoutButton.addEventListener('click', () => {
-  loginError.textContent = ''
-  showGuest()
-})
+lobbyBack.addEventListener('click', () => { location.href = '/dlm?funloom=1' })
+roomBack.addEventListener('click', () => { location.href = '/dlm?funloom=1' })
 
 window.setInterval(() => {
   const now = Date.now()
@@ -1515,17 +1720,105 @@ function collapseDanmakuIfEmpty() {
   if (!danmakuTrack.children.length) void setDanmakuRowOpen(false)
 }
 danmakuSc.addEventListener('click', () => setDanmakuRowOpen(!danmakuRowOpen))
-input.addEventListener('input', syncSendLabel)
+input.addEventListener('input', () => {
+  if (blockIfMuted()) return
+  syncSendLabel()
+})
+input.addEventListener('focus', () => {
+  if (!signedIn()) return
+  void guardMuted().then((blocked) => {
+    if (blocked) input.blur()
+  })
+})
 scButton.addEventListener('click', () => {
   if (!requireLogin()) return
   setScOpen(scSheet.hidden)
 })
 document.querySelector('#sc-close')!.addEventListener('click', () => setScOpen(false))
 scSheet.addEventListener('click', (event) => event.stopPropagation())
+minePrev.addEventListener('click', () => {
+  minePageIndex -= 1
+  closeMineSwipe()
+  renderMine()
+})
+mineNext.addEventListener('click', () => {
+  minePageIndex += 1
+  closeMineSwipe()
+  renderMine()
+})
+mineList.addEventListener('pointerdown', (event) => {
+  const target = event.target as Element
+  if (target.closest('.mine-delete')) return
+  const row = target.closest<HTMLElement>('.mine-swipe')
+  if (!row) {
+    closeMineSwipe()
+    return
+  }
+  const card = row.querySelector<HTMLElement>('.mine-card')
+  if (!card) return
+  if (openMineKey && openMineKey !== row.dataset.key) closeMineSwipe()
+  mineDrag = {
+    row,
+    card,
+    startX: event.clientX,
+    startY: event.clientY,
+    origin: row.classList.contains('is-open') ? -mineDeleteWidth : 0,
+    offset: row.classList.contains('is-open') ? -mineDeleteWidth : 0,
+    pointerId: event.pointerId,
+    locked: false,
+  }
+  card.style.transition = 'none'
+  row.setPointerCapture(event.pointerId)
+})
+mineList.addEventListener('pointermove', (event) => {
+  if (!mineDrag || event.pointerId !== mineDrag.pointerId) return
+  const dx = event.clientX - mineDrag.startX
+  const dy = event.clientY - mineDrag.startY
+  if (!mineDrag.locked) {
+    if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx)) {
+      mineDrag.card.style.transition = ''
+      mineDrag.row.classList.remove('is-dragging')
+      mineDrag = null
+      return
+    }
+    if (Math.abs(dx) < 8) return
+    mineDrag.locked = true
+    mineDrag.row.classList.add('is-dragging')
+  }
+  mineDrag.offset = Math.min(0, Math.max(-mineDeleteWidth, mineDrag.origin + dx))
+  mineDrag.card.style.transform = `translateX(${mineDrag.offset}px)`
+})
+function finishMineDrag(event: PointerEvent) {
+  if (!mineDrag || event.pointerId !== mineDrag.pointerId) return
+  const { row, card, offset } = mineDrag
+  card.style.transition = ''
+  row.classList.remove('is-dragging')
+  if (offset <= -mineDeleteWidth / 2) {
+    row.classList.add('is-open')
+    card.style.transform = `translateX(-${mineDeleteWidth}px)`
+    openMineKey = row.dataset.key || ''
+  } else {
+    row.classList.remove('is-open')
+    card.style.removeProperty('transform')
+    if (openMineKey === row.dataset.key) openMineKey = ''
+  }
+  mineDrag = null
+}
+mineList.addEventListener('pointerup', finishMineDrag)
+mineList.addEventListener('pointercancel', finishMineDrag)
+mineList.addEventListener('click', (event) => {
+  const button = (event.target as Element).closest<HTMLButtonElement>('.mine-delete')
+  if (!button) return
+  const key = button.closest<HTMLElement>('.mine-swipe')?.dataset.key || ''
+  if (key) deleteMine(key)
+})
 
 tierSheet.addEventListener('click', (event) => {
-  const card = (event.target as Element).closest<HTMLButtonElement>('.tier-card')
+  const target = event.target as Element
+  if (target.closest('.tier-default')) return
+  const card = target.closest<HTMLElement>('.tier-card')
   if (!card) return
+  if (blockIfMuted()) return
   for (const item of tierSheet.querySelectorAll('.tier-card')) item.classList.toggle('is-selected', item === card)
   selectedTierId = card.dataset.itemId || ''
   tierSummary.textContent = card.dataset.summary || ''
@@ -1534,10 +1827,37 @@ tierSheet.addEventListener('click', (event) => {
   setTierOpen(false)
   input.focus()
 })
+tierGrid.addEventListener('change', (event) => {
+  const box = event.target as HTMLInputElement
+  if (box.type !== 'checkbox' || !box.closest('.tier-default')) return
+  if (blockIfMuted()) {
+    box.checked = !box.checked
+    return
+  }
+  const item = tiers.find((entry) => entry.itemId === box.dataset.itemId)
+  if (!item) return
+  if (!box.checked) {
+    void saveDefaultDanmaku('')
+    return
+  }
+  void saveDefaultDanmaku(item.itemId)
+  for (const other of tierGrid.querySelectorAll<HTMLInputElement>('.tier-default input')) other.checked = other === box
+  selectedTierId = item.itemId
+  tierSummary.textContent = tierSummaryText(item)
+  tierChosen = true
+  for (const card of tierSheet.querySelectorAll('.tier-card')) card.classList.toggle('is-selected', (card as HTMLElement).dataset.itemId === item.itemId)
+  syncSendLabel()
+  showTierDefaultToast(item)
+  setTierOpen(false)
+  input.focus()
+})
 document.querySelector('#tier-close')!.addEventListener('click', () => setTierOpen(false))
 changeTier.addEventListener('click', () => {
-  setTierOpen(true)
-  loadTiers()
+  void guardMuted().then((blocked) => {
+    if (blocked) return
+    setTierOpen(true)
+    loadTiers()
+  })
 })
 
 function postChat(text: string) {
@@ -1581,18 +1901,21 @@ function openChargeConfirm() {
 chat.addEventListener('submit', (event) => {
   event.preventDefault()
   if (!requireLogin()) return
-  const text = String(new FormData(chat).get('text') || '').trim()
-  if (!tierChosen) {
-    setTierOpen(true)
-    loadTiers()
-    return
-  }
-  if (!text) return
-  if (!skipChargeConfirm) {
-    openChargeConfirm()
-    return
-  }
-  postChat(text)
+  void guardMuted().then((blocked) => {
+    if (blocked) return
+    const text = String(new FormData(chat).get('text') || '').trim()
+    if (!tierChosen) {
+      setTierOpen(true)
+      loadTiers()
+      return
+    }
+    if (!text) return
+    if (!skipChargeConfirm) {
+      openChargeConfirm()
+      return
+    }
+    postChat(text)
+  })
 })
 document.querySelector('#charge-cancel')!.addEventListener('click', () => {
   chargeConfirm.hidden = true
@@ -1603,7 +1926,10 @@ document.querySelector('#charge-ok')!.addEventListener('click', () => {
   if (chargeSkip.checked) skipChargeConfirm = true
   chargeConfirm.hidden = true
   if (!text) return
-  postChat(text)
+  void guardMuted().then((blocked) => {
+    if (blocked) return
+    postChat(text)
+  })
 })
 
 window.addEventListener('beforeunload', () => stopPlayback?.())
@@ -1640,7 +1966,6 @@ async function finishRecharge() {
   }
 }
 
-refreshLobby()?.catch(() => {})
 const tiersReady = loadTiers()
 const returning = await finishCallback().catch((reason) => {
   loginError.textContent = reason instanceof Error ? reason.message : 'Funloom 登录失败，请重试'
@@ -1648,9 +1973,14 @@ const returning = await finishCallback().catch((reason) => {
 })
 if (!returning) {
   const saved = storedPlayer()
-  if (saved) showPlayer(saved)
-  await finishRecharge()
+  if (!saved) {
+    location.replace('/dlm?funloom=1')
+  } else {
+    showPlayer(saved)
+    await finishRecharge()
+  }
 }
-if (!socket) connect()
+if (storedPlayer()) refreshLobby()?.catch(() => {})
+if (!socket && storedPlayer()) connect()
 updateComposer()
 await tiersReady

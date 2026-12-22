@@ -86,6 +86,31 @@ test('session create carries the admin settings and sends the idle action after 
   assert.deepEqual(sent, [{ type: 'idle', prompt: '她看向镜头' }])
 })
 
+test('session ready speaks the saved opening line', async () => {
+  const sent = []
+  const gateway = createGuhwooGateway({
+    apiBase: 'https://api.guhwoo.com',
+    fetch: async (url, options = {}) => {
+      if (String(url).startsWith('https://example.com/')) {
+        return { ok: true, status: 200, headers: { get: () => 'image/jpeg' }, arrayBuffer: async () => new Uint8Array([1]).buffer }
+      }
+      if (url.endsWith('/v1/live/assets') && options.method === 'POST') return json(200, { asset_id: 'asset_open' })
+      if (url.endsWith('/v1/live/sessions') && options.method === 'POST') {
+        return json(201, { session_id: 'sess_open', control_url: 'wss://api.guhwoo.com/control' })
+      }
+      return json(200, {})
+    },
+    connectSocket: () => ({
+      send(text) { sent.push(JSON.parse(text)) },
+      close() {},
+      onMessage(fn) { fn(JSON.stringify({ type: 'session.ready' })) },
+      onClose() {},
+    }),
+  })
+  await gateway.openSession({ ...savedConfig(), openingVoice: '坐吧。今晚想聊些什么？' })
+  assert.deepEqual(sent, [{ type: 'segment', id: 'opening', say: '坐吧。今晚想聊些什么？' }])
+})
+
 test('session create sends male or female gender to Guhwoo', async () => {
   const bodies = []
   const gateway = createGuhwooGateway({

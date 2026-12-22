@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { danmakuDetailBox, danmakuDetailCopy, danmakuEntry, danmakuFlyPoint, danmakuPrice, danmakuProgress, danmakuRemain, danmakuSlot, mineCardCopy, mineStillVisible, tierChoiceCopy, tierDurationCopy } from '../src/danmakuOrder.js'
+import { danmakuDetailBox, danmakuDetailCopy, danmakuEntry, danmakuFlyPoint, danmakuPrice, danmakuProgress, danmakuRemain, danmakuSlot, defaultDanmakuCopy, defaultDanmakuKey, mineCanDelete, mineCardCopy, minePage, mineStillVisible, readDefaultDanmakuId, tierChoiceCopy, tierDurationCopy, writeDefaultDanmakuId } from '../src/danmakuOrder.js'
 
 test('places a higher price to the left of cheaper danmaku', () => {
   assert.equal(danmakuSlot([20, 10], 30), 0)
@@ -132,6 +132,24 @@ test('my sc lists only danmaku that have not disappeared', () => {
   assert.equal(mineCardCopy({ tier: 'yellow', status: 'replying', text: '岚', seconds: 30, sentAt: 0, price: 20 }, 0).meta, '黄色 SC · 正在回复')
   assert.equal(mineCardCopy({ tier: 'red', status: 'replied', text: '有', seconds: 30, sentAt: 0, price: 20 }, 0).meta, '红色 SC · 已回复')
   assert.equal(mineCardCopy({ tier: 'blue', status: 'returned', text: '结束', seconds: 30, sentAt: 0, price: 50 }, 0).meta, '蓝色 SC · 已退回 50 KK币')
+  assert.deepEqual(mineCardCopy({ tier: 'plain', status: 'waiting', text: '4444', seconds: 0, sentAt: 0, price: 1 }, 0), { meta: '普通弹幕 · 待回复', text: '4444' })
+  assert.equal(mineCardCopy({ tier: '', status: 'waiting', text: '4444', seconds: 0, sentAt: 0, price: 1 }, 0).meta, '普通弹幕 · 待回复')
+})
+
+test('my sc shows four danmaku per page', () => {
+  const items = ['7', '6', '55', '4', '444', '3']
+  assert.deepEqual(minePage(items, 0), { items: ['7', '6', '55', '4'], page: 0, pages: 2, total: 6 })
+  assert.deepEqual(minePage(items, 1).items, ['444', '3'])
+  assert.equal(minePage(items, 9).page, 1)
+  assert.equal(minePage(items.slice(0, 4), 0).pages, 1)
+  assert.deepEqual(minePage([], 3), { items: [], page: 0, pages: 1, total: 0 })
+})
+
+test('only replied my sc cards can be deleted', () => {
+  assert.equal(mineCanDelete({ status: 'replied' }), true)
+  assert.equal(mineCanDelete({ status: 'waiting' }), false)
+  assert.equal(mineCanDelete({ status: 'replying' }), false)
+  assert.equal(mineCanDelete({ status: 'returned' }), false)
 })
 
 test('uses the sent price and falls back to one catalog price', () => {
@@ -171,4 +189,31 @@ test('viewer tier duration is shown in minutes', () => {
   assert.equal(tierDurationCopy(500), '8.3 分钟')
   assert.equal(tierDurationCopy(undefined), '0 分钟')
   assert.equal(tierDurationCopy(1.5), '0 分钟')
+})
+
+test('default danmaku copy names the tier and the per-message price', () => {
+  assert.equal(
+    defaultDanmakuCopy({ name: '蓝色SC', price: 10 }),
+    '已选择蓝色SC档位弹幕(10kk币/条)为默认弹幕，后续每次固定发送该档位弹幕',
+  )
+  assert.equal(
+    defaultDanmakuCopy({ name: '普通弹幕', price: 1 }),
+    '已选择普通弹幕档位弹幕(1kk币/条)为默认弹幕，后续每次固定发送该档位弹幕',
+  )
+})
+
+test('default danmaku id is stored and cleared in the given store', () => {
+  const store = {
+    data: new Map(),
+    getItem(key) { return this.data.has(key) ? this.data.get(key) : null },
+    setItem(key, value) { this.data.set(key, String(value)) },
+    removeItem(key) { this.data.delete(key) },
+  }
+  assert.equal(readDefaultDanmakuId(store), '')
+  writeDefaultDanmakuId(store, 'item-blue')
+  assert.equal(store.getItem(defaultDanmakuKey), 'item-blue')
+  assert.equal(readDefaultDanmakuId(store), 'item-blue')
+  writeDefaultDanmakuId(store, '')
+  assert.equal(readDefaultDanmakuId(store), '')
+  assert.equal(store.getItem(defaultDanmakuKey), null)
 })
