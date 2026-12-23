@@ -1,4 +1,5 @@
 import { api } from './api.js'
+import { loadAdminMedia } from './adminMedia.js'
 import { muteDurationCopy } from './muteCopy.js'
 import { playPlatformStream } from './flvPlayer.js'
 import { openLiveSound, unlockLiveSound } from './liveSound.js'
@@ -19,6 +20,7 @@ const tabLibrary = document.querySelector<HTMLButtonElement>('#tab-library')!
 const tabTools = document.querySelector<HTMLButtonElement>('#tab-tools')!
 const tabProducts = document.querySelector<HTMLButtonElement>('#tab-products')!
 const tabReports = document.querySelector<HTMLButtonElement>('#tab-reports')!
+const tabAccounts = document.querySelector<HTMLButtonElement>('#tab-accounts')!
 const panelRoles = document.querySelector<HTMLElement>('#panel-roles')!
 const panelRoom = document.querySelector<HTMLElement>('#panel-room')!
 const panelBasic = document.querySelector<HTMLElement>('#panel-basic')!
@@ -26,8 +28,19 @@ const panelLibrary = document.querySelector<HTMLElement>('#panel-library')!
 const panelTools = document.querySelector<HTMLElement>('#panel-tools')!
 const panelProducts = document.querySelector<HTMLElement>('#panel-products')!
 const panelReports = document.querySelector<HTMLElement>('#panel-reports')!
-const panels = { roles: panelRoles, room: panelRoom, basic: panelBasic, library: panelLibrary, tools: panelTools, products: panelProducts, reports: panelReports }
-const tabs = { roles: tabRoles, room: tabRoom, basic: tabBasic, library: tabLibrary, tools: tabTools, products: tabProducts, reports: tabReports }
+const panelAccounts = document.querySelector<HTMLElement>('#panel-accounts')!
+const panels = { roles: panelRoles, room: panelRoom, basic: panelBasic, library: panelLibrary, tools: panelTools, products: panelProducts, reports: panelReports, accounts: panelAccounts }
+const tabs = { roles: tabRoles, room: tabRoom, basic: tabBasic, library: tabLibrary, tools: tabTools, products: tabProducts, reports: tabReports, accounts: tabAccounts }
+const adminLoginForm = document.querySelector<HTMLFormElement>('#admin-login')!
+const adminLoginError = document.querySelector<HTMLElement>('#admin-login-error')!
+const adminShell = document.querySelector<HTMLElement>('.shell')!
+const adminLogout = document.querySelector<HTMLButtonElement>('#admin-logout')!
+const accountCreate = document.querySelector<HTMLFormElement>('#account-create')!
+const accountRows = document.querySelector<HTMLElement>('#account-rows')!
+const loginLogEmpty = document.querySelector<HTMLElement>('#login-log-empty')!
+const loginLogRows = document.querySelector<HTMLElement>('#login-log-rows')!
+const ADMIN_SESSION = 'live.admin.session'
+const ADMIN_USER = 'live.admin.user'
 const reportRows = document.querySelector<HTMLElement>('#report-rows')!
 const reportsEmpty = document.querySelector<HTMLElement>('#reports-empty')!
 const muteRows = document.querySelector<HTMLElement>('#mute-rows')!
@@ -78,9 +91,9 @@ function renderRoles(roles: { id: string, name: string, image: string, published
     cover.className = 'role-cover'
     if (role.image) {
       const img = document.createElement('img')
-      img.src = role.image
       img.alt = role.name
       cover.append(img)
+      showAdminMedia(role.image).then((src) => { img.src = src }).catch(() => {})
     } else {
       cover.textContent = '待上传封面'
     }
@@ -145,9 +158,11 @@ function replayPreview(id: string, className: string) {
     preview.controls = true
     preview.playsInline = true
     preview.preload = 'auto'
-    preview.src = `/api/admin/recordings/file/${encodeURIComponent(id)}`
+    showAdminMedia(`/api/admin/recordings/file/${encodeURIComponent(id)}`).then((src) => {
+      preview.src = src
+      preview.play().catch(() => {})
+    }).catch(() => {})
     thumb.replaceWith(preview)
-    preview.play().catch(() => {})
   })
   return thumb
 }
@@ -269,6 +284,10 @@ tabProducts.addEventListener('click', () => {
 tabReports.addEventListener('click', () => {
   showConfig('reports')
   showReportPanel('list')
+})
+tabAccounts.addEventListener('click', () => {
+  showConfig('accounts')
+  loadAccounts().catch(showError)
 })
 tabReportList.addEventListener('click', () => showReportPanel('list'))
 tabMutes.addEventListener('click', () => showReportPanel('mutes'))
@@ -505,7 +524,133 @@ const voicePreset = guhwooForm.voicePreset as HTMLSelectElement
 const voiceInput = guhwooForm.voice as HTMLInputElement
 
 function client() {
-  return api('', () => '')
+  return api('', () => sessionStorage.getItem('live.admin.session') || '')
+}
+
+const adminMediaCache = new Map<string, Promise<string>>()
+
+function showAdminMedia(src: string) {
+  const value = String(src || '')
+  if (!value.startsWith('/api/admin/')) return Promise.resolve(value)
+  const cached = adminMediaCache.get(value)
+  if (cached) return cached
+  const pending = loadAdminMedia(value, () => sessionStorage.getItem('live.admin.session') || '')
+  adminMediaCache.set(value, pending)
+  return pending
+}
+
+function currentAdminName() {
+  return sessionStorage.getItem(ADMIN_USER) || ''
+}
+
+function showLogin() {
+  adminLoginForm.hidden = false
+  adminShell.hidden = true
+}
+
+function showAdminShell() {
+  adminLoginForm.hidden = true
+  adminShell.hidden = false
+}
+
+function clearAdminSession() {
+  sessionStorage.removeItem(ADMIN_SESSION)
+  sessionStorage.removeItem(ADMIN_USER)
+}
+
+function formatLoginTime(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleString()
+}
+
+async function loadLoginLogs() {
+  const body = await client().listLoginLogs()
+  // GET /api/admin/login-logs
+  const logs = body.logs || []
+  loginLogRows.replaceChildren()
+  loginLogEmpty.hidden = logs.length > 0
+  for (const log of logs) {
+    const row = document.createElement('li')
+    const name = document.createElement('strong')
+    name.textContent = log.username || ''
+    const result = document.createElement('span')
+    result.textContent = log.ok ? '成功' : '失败'
+    const ip = document.createElement('span')
+    ip.textContent = log.ip || ''
+    const time = document.createElement('time')
+    time.dateTime = log.at || ''
+    time.textContent = formatLoginTime(log.at || '')
+    row.append(name, result, ip, time)
+    loginLogRows.append(row)
+  }
+}
+
+async function loadAccounts() {
+  const body = await client().listUsers()
+  // GET /api/admin/users
+  accountRows.replaceChildren()
+  for (const user of body.users || []) {
+    const row = document.createElement('li')
+    const name = document.createElement('strong')
+    name.textContent = user.username
+    const password = document.createElement('span')
+    password.textContent = user.password
+    const next = document.createElement('input')
+    next.type = 'text'
+    next.placeholder = '新密码'
+    const save = document.createElement('button')
+    save.type = 'button'
+    save.textContent = '修改密码'
+    save.addEventListener('click', () => {
+      client().saveUserPassword(user.username, next.value).then(async () => {
+        if (user.username === currentAdminName()) {
+          clearAdminSession()
+          showLogin()
+          return
+        }
+        await loadAccounts()
+        showNote('密码已修改')
+      }).catch(showError)
+    })
+    row.append(name, password, next, save)
+    if (user.username !== 'admin') {
+      const remove = document.createElement('button')
+      remove.type = 'button'
+      remove.textContent = '删除'
+      remove.addEventListener('click', () => {
+        client().deleteUser(user.username).then(async () => {
+          if (user.username === currentAdminName()) {
+            clearAdminSession()
+            showLogin()
+            return
+          }
+          await loadAccounts()
+          showNote('用户已删除')
+        }).catch((reason) => {
+          showError(reason instanceof Error ? reason : new Error('admin 账户不能删除'))
+        })
+      })
+      row.append(remove)
+    }
+    accountRows.append(row)
+  }
+  await loadLoginLogs()
+}
+
+async function enterAdmin() {
+  try {
+    await client().listUsers()
+    showAdminShell()
+    showConfig('roles')
+    refreshLive().catch(() => {})
+    await load()
+    await refreshLive()
+    await loadAccounts()
+  } catch {
+    clearAdminSession()
+    showLogin()
+  }
 }
 
 function sceneLines(value: string) {
@@ -801,7 +946,12 @@ function paintPhone() {
   const cover = document.querySelector<HTMLElement>('#role-phone-cover')!
   const image = openingEditorFace()?.image || ''
   stage.classList.toggle('has-image', Boolean(image))
-  stage.style.backgroundImage = image ? `url("${image.replace(/"/g, '')}")` : ''
+  stage.style.backgroundImage = ''
+  if (image) {
+    showAdminMedia(image).then((src) => {
+      stage.style.backgroundImage = `url("${src.replace(/"/g, '')}")`
+    }).catch(() => {})
+  }
   cover.textContent = image ? '' : '待上传封面'
   cover.hidden = roleTestRunning
   fitRolePhone()
@@ -863,7 +1013,9 @@ function renderFaces() {
     thumb.textContent = face.image ? '换一张' : `第${['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'][index] || index + 1}张`
     if (face.image) {
       thumb.classList.add('has-image')
-      thumb.style.backgroundImage = `url("${face.image.replace(/"/g, '')}")`
+      showAdminMedia(face.image).then((src) => {
+        thumb.style.backgroundImage = `url("${src.replace(/"/g, '')}")`
+      }).catch(() => {})
     }
     thumb.setAttribute('role', 'button')
     thumb.tabIndex = 0
@@ -1533,9 +1685,48 @@ document.querySelector<HTMLButtonElement>('#typing')!.addEventListener('click', 
 
 document.addEventListener('visibilitychange', () => syncRoleTestPresence())
 window.addEventListener('pagehide', () => syncRoleTestPresence())
+adminLoginForm.addEventListener('submit', (event) => {
+  event.preventDefault()
+  adminLoginError.hidden = true
+  const data = new FormData(adminLoginForm)
+  client().loginAdmin(String(data.get('username') || ''), String(data.get('password') || '')).then(async (body) => {
+    // POST /api/admin/login
+    sessionStorage.setItem(ADMIN_SESSION, body.token)
+    sessionStorage.setItem(ADMIN_USER, body.username)
+    await enterAdmin()
+  }).catch(() => {
+    adminLoginError.hidden = false
+  })
+})
+adminLogout.addEventListener('click', () => {
+  client().logoutAdmin().catch(() => {}).finally(() => {
+    clearAdminSession()
+    showLogin()
+  })
+})
+accountCreate.addEventListener('submit', (event) => {
+  event.preventDefault()
+  const data = new FormData(accountCreate)
+  client().createUser({
+    username: String(data.get('username') || ''),
+    password: String(data.get('password') || ''),
+  }).then(async () => {
+    accountCreate.reset()
+    await loadAccounts()
+    showNote('用户已新增')
+  }).catch(showError)
+})
 showConfig('roles')
-refreshLive().catch(() => {})
-load().then(refreshLive).catch(showError)
+if (sessionStorage.getItem(ADMIN_SESSION)) {
+  refreshLive().catch(() => {})
+  load().then(refreshLive).then(loadAccounts).catch(() => {
+    clearAdminSession()
+    showLogin()
+  })
+  showAdminShell()
+} else {
+  showLogin()
+}
 
 type RoomRole = { id: string, name: string, published: boolean, active: boolean }
 type RoomPlan = { id: string, kind: 'once' | 'weekly', roleId: string, date: string, weekdays: number[], startTime: string, endTime: string, endsNextDay: boolean, enabled: boolean, recordReplay: boolean }

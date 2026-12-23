@@ -7,6 +7,7 @@ import { createRecordingCatalog } from '../src/recordingCatalog.js'
 import { createApp, listen } from '../src/http.js'
 import { createConfigStore } from '../src/configStore.js'
 import { fileURLToPath } from 'node:url'
+import { adminLogin, adminUsersFor } from './adminAuth.js'
 
 function catalogWithFile() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
@@ -44,7 +45,7 @@ test('a recording stays out of the replay area until it is shown, and delete rem
   assert.equal(catalog.fileForPublic(id, 'roleA'), null)
 })
 
-test('recording routes open without a token and the public file follows the replay switch', async () => {
+test('recording routes stay closed until login and the public file follows the replay switch', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
   const recordDir = path.join(root, 'recordings')
   const id = 'live/room/1700000000000.flv'
@@ -59,13 +60,16 @@ test('recording routes open without a token and the public file follows the repl
     allowedOrigins: ['http://localhost:5173'],
     room: { getState: () => ({ status: 'idle', sessionId: null, playbackUrl: null }) },
     voices: async () => [],
+    adminUsers: adminUsersFor(root),
   }))
-  assert.equal((await fetch(base + '/api/admin/recordings')).status, 200)
+  const { headers } = await adminLogin(base)
+  assert.equal((await fetch(base + '/api/admin/recordings')).status, 401)
+  assert.equal((await fetch(base + '/api/admin/recordings', { headers })).status, 200)
   const hidden = await fetch(base + `/media/recordings/${encodeURIComponent(id)}`)
   assert.equal(hidden.status, 404)
   const shown = await fetch(base + `/api/admin/recordings/${encodeURIComponent(id)}`, {
     method: 'PUT',
-    headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ shown: true }),
   })
   assert.equal(shown.status, 200)
@@ -73,7 +77,7 @@ test('recording routes open without a token and the public file follows the repl
   assert.equal(live.replays.length, 0)
   const titled = await fetch(base + `/api/admin/recordings/${encodeURIComponent(id)}`, {
     method: 'PUT',
-    headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ title: '旅客的故事' }),
   })
   assert.equal(titled.status, 200)
@@ -84,7 +88,7 @@ test('recording routes open without a token and the public file follows the repl
   assert.equal((await (await fetch(base + '/api/live')).json()).replays.length, 0)
   const removed = await fetch(base + `/api/admin/recordings/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: { authorization: 'Bearer secret' },
+    headers,
   })
   assert.equal(removed.status, 200)
 })
@@ -114,13 +118,15 @@ test('admin library groups role files and viewers only see the active role shown
     allowedOrigins: ['http://localhost:5173'],
     room: { getState: () => ({ status: 'idle', sessionId: null, playbackUrl: null }) },
     voices: async () => [],
+    adminUsers: adminUsersFor(root),
   }))
-  const library = await (await fetch(base + '/api/admin/recordings')).json()
+  const { headers } = await adminLogin(base)
+  const library = await (await fetch(base + '/api/admin/recordings', { headers })).json()
   assert.equal(library.groups[0].recordings[0].id, id)
   assert.equal((await (await fetch(base + '/api/live')).json()).replays.length, 0)
   await fetch(base + `/api/admin/recordings/${encodeURIComponent(id)}`, {
     method: 'PUT',
-    headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ shown: true }),
   })
   const live = await (await fetch(base + '/api/live')).json()
@@ -133,11 +139,11 @@ test('admin library groups role files and viewers only see the active role shown
   assert.equal(partial.status, 206)
   assert.equal(partial.headers.get('content-range'), 'bytes 0-3/9')
   assert.equal(await partial.text(), 'mp4-')
-  const adminFile = await fetch(base + `/api/admin/recordings/file/${encodeURIComponent(id)}`)
+  const adminFile = await fetch(base + `/api/admin/recordings/file/${encodeURIComponent(id)}`, { headers })
   assert.equal(adminFile.status, 200)
   const uploaded = await fetch(base + `/api/admin/roles/${encodeURIComponent(role.id)}/recordings`, {
     method: 'POST',
-    headers: { authorization: 'Bearer secret', 'content-type': 'video/mp4', 'x-filename': encodeURIComponent('第二段.mp4') },
+    headers: { ...headers, 'content-type': 'video/mp4', 'x-filename': encodeURIComponent('第二段.mp4') },
     body: Buffer.from('more-bytes'),
   })
   assert.equal(uploaded.status, 200)

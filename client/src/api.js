@@ -64,5 +64,12 @@ export function api(base, tokenReader, fetchImpl = fetch) {
     startRoleTest: (roleId) => request('/api/admin/role-test', { method: 'POST', body: JSON.stringify({ roleId }) }),
     stopRoleTest: () => request('/api/admin/role-test', { method: 'DELETE' }),
     sendRoleTestChat: (value) => request('/api/admin/role-test/chat', { method: 'POST', body: JSON.stringify(value) }),
+    loginAdmin: (username, password) => request('/api/admin/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
+    logoutAdmin: () => request('/api/admin/logout', { method: 'POST' }),
+    listUsers: () => request('/api/admin/users'),
+    listLoginLogs: () => request('/api/admin/login-logs'),
+    createUser: (value) => request('/api/admin/users', { method: 'POST', body: JSON.stringify(value) }),
+    saveUserPassword: (username, password) => request(`/api/admin/users/${encodeURIComponent(username)}`, { method: 'PUT', body: JSON.stringify({ password }) }),
+    deleteUser: (username) => request(`/api/admin/users/${encodeURIComponent(username)}`, { method: 'DELETE' }),
   }
 }

@@ -8,6 +8,7 @@ import { reportedLine } from './reportCopy.js'
 import { muteNotice } from './muteCopy.js'
 import { closedReason } from './whep.js'
 import { openLiveSound, unlockLiveSound } from './liveSound.js'
+import { watchReturnUrl } from './watchReturn.js'
 
 type PlatformPlayback = { supported?: boolean, play: () => void, stop: () => void }
 let streamPlayer: Promise<{ playPlatformStream: (video: HTMLVideoElement, url: string, options?: Record<string, unknown>) => PlatformPlayback }> | null = null
@@ -1170,8 +1171,10 @@ const boot = document.querySelector<HTMLElement>('#boot')!
 const bootText = boot.querySelector('p')!
 let roomStatus = ''
 let lobbyReplayKey = ''
+let exitUrl = ''
 
 function showLobby(body: { status?: string, aspectRatio?: string, hostName?: string, nextStart?: string | null, replayUrl?: string | null, exitUrl?: string | null, replays?: { url: string, startedAt?: string, title?: string, seconds?: number, kind?: string }[], records?: { startedAt: string, endedAt: string, seconds: number, viewers?: number, chats?: number }[] }) {
+  exitUrl = watchReturnUrl(body.exitUrl, location.origin)
   const label = body.hostName || '主播'
   hostName.textContent = label
   const aspect = body.aspectRatio === '16:9' ? '16:9' : '9:16'
@@ -1673,8 +1676,22 @@ composer.addEventListener('click', (event) => {
   }
 })
 
-lobbyBack.addEventListener('click', () => { location.href = '/dlm?funloom=1' })
-roomBack.addEventListener('click', () => { location.href = '/dlm?funloom=1' })
+async function leaveWatch() {
+  let target = exitUrl
+  if (!target) {
+    try {
+      const body = await fetch('/api/live').then((response) => response.json())
+      target = watchReturnUrl(body.exitUrl, location.origin)
+      exitUrl = target
+    } catch {
+      target = ''
+    }
+  }
+  if (target) location.href = target
+}
+
+lobbyBack.addEventListener('click', () => { void leaveWatch() })
+roomBack.addEventListener('click', () => { void leaveWatch() })
 
 window.setInterval(() => {
   const now = Date.now()

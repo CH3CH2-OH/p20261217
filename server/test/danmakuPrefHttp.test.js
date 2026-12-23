@@ -7,6 +7,7 @@ import { createConfigStore } from '../src/configStore.js'
 import { createLiveRoom } from '../src/liveRoom.js'
 import { createDanmakuPrefStore } from '../src/danmakuPrefStore.js'
 import { createApp, listen } from '../src/http.js'
+import { adminUsersFor } from './adminAuth.js'
 
 async function start() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'danmaku-pref-http-'))
@@ -22,6 +23,7 @@ async function start() {
     funloomLogin: {
       viewer: (token) => (token === 'tok' ? { id: 'p1', nickname: '甲', avatarUrl: '' } : token === 'tok-2' ? { id: 'p2', nickname: '小北', avatarUrl: '' } : null),
     },
+    adminUsers: adminUsersFor(root),
   })
   const base = await listen(server)
   return { base, prefs, server }

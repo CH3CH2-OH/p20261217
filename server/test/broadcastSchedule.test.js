@@ -6,6 +6,7 @@ import path from 'node:path'
 import { createConfigStore } from '../src/configStore.js'
 import { createApp, listen } from '../src/http.js'
 import { createBroadcastScheduler, currentPlan, formatNextStart, inBroadcastWindow, nextBroadcastStart, normalizePlans, overrideConflicts, scheduleAction } from '../src/broadcastSchedule.js'
+import { adminLogin, adminUsersFor } from './adminAuth.js'
 
 const morning = new Date(2026, 11, 18, 10, 15)
 const evening = new Date(2026, 11, 18, 22, 30)
@@ -89,21 +90,23 @@ test('off-air lobby lists records and omits an empty replay', async () => {
     allowedOrigins: ['http://localhost:5173'],
     room: { getState: () => ({ status: 'idle', sessionId: null, playbackUrl: null }) },
     voices: async () => [],
+    adminUsers: adminUsersFor(root),
   }))
+  const { headers } = await adminLogin(base)
   const body = await (await fetch(base + '/api/live')).json()
   assert.equal(body.replayUrl, 'https://example.com/replay.mp4')
   assert.equal(body.records[0].seconds, 120)
   assert.equal(body.status, 'idle')
   const cleared = await fetch(base + '/api/admin/schedule', {
     method: 'PUT',
-    headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ enabled: true, startTime: '23:40', endTime: '23:50', replayUrl: '' }),
   })
   assert.equal(cleared.status, 200)
   assert.equal((await (await fetch(base + '/api/live')).json()).replayUrl, null)
   const rejected = await fetch(base + '/api/admin/schedule', {
     method: 'PUT',
-    headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ enabled: true, startTime: '23:40', endTime: '23:50', replayUrl: 'http://example.com/a.mp4' }),
   })
   assert.equal(rejected.status, 400)
@@ -120,18 +123,20 @@ test('watch pages receive the configured return address', async () => {
     allowedOrigins: ['http://localhost:5173'],
     room: { getState: () => ({ status: 'idle', sessionId: null, playbackUrl: null }) },
     voices: async () => [],
+    adminUsers: adminUsersFor(root),
   }))
+  const { headers } = await adminLogin(base)
   assert.equal((await (await fetch(base + '/api/live')).json()).exitUrl, 'https://example.com/home')
   const cleared = await fetch(base + '/api/admin/schedule', {
     method: 'PUT',
-    headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ enabled: false, startTime: '09:00', endTime: '22:00', replayUrl: '', exitUrl: '' }),
   })
   assert.equal(cleared.status, 200)
   assert.equal((await (await fetch(base + '/api/live')).json()).exitUrl, null)
   const rejected = await fetch(base + '/api/admin/schedule', {
     method: 'PUT',
-    headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ enabled: false, startTime: '09:00', endTime: '22:00', replayUrl: '', exitUrl: 'javascript:alert(1)' }),
   })
   assert.equal(rejected.status, 400)
@@ -147,15 +152,17 @@ test('schedule settings reject an empty window', async () => {
     allowedOrigins: ['http://localhost:5173'],
     room: { getState: () => ({ status: 'idle' }) },
     voices: async () => [],
+    adminUsers: adminUsersFor(root),
   }))
-  const opened = await fetch(base + '/api/admin/schedule')
+  const { headers } = await adminLogin(base)
+  const opened = await fetch(base + '/api/admin/schedule', { headers })
   assert.equal(opened.status, 200)
   const later = new Date(Date.now() + 2 * 60 * 60 * 1000)
   const after = new Date(later.getTime() + 10 * 60 * 1000)
   const clock = (date) => `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
   const saved = await fetch(base + '/api/admin/schedule', {
     method: 'PUT',
-    headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ enabled: true, startTime: clock(later), endTime: clock(after) }),
   })
   assert.equal(saved.status, 200)
@@ -165,7 +172,7 @@ test('schedule settings reject an empty window', async () => {
   assert.equal(body.lastError, null)
   const rejected = await fetch(base + '/api/admin/schedule', {
     method: 'PUT',
-    headers: { authorization: 'Bearer secret', 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ enabled: true, startTime: '10:00', endTime: '10:00' }),
   })
   assert.equal(rejected.status, 400)

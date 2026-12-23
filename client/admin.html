@@ -7,7 +7,14 @@
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body class="admin">
-    <main class="shell">
+    <form id="admin-login" class="admin-login">
+      <h1>管理后台登录</h1>
+      <label>账户 <input name="username" autocomplete="username" required /></label>
+      <label>密码 <input name="password" type="password" autocomplete="current-password" required /></label>
+      <p id="admin-login-error" class="mask" hidden>账户或密码不正确</p>
+      <button type="submit">登录</button>
+    </form>
+    <main class="shell" hidden>
       <div class="tabs" role="tablist">
         <button type="button" id="tab-roles" role="tab" aria-selected="true" aria-controls="panel-roles">角色总览</button>
         <button type="button" id="tab-room" role="tab" aria-selected="false" aria-controls="panel-room">直播间设置</button>
@@ -16,6 +23,8 @@
         <button type="button" id="tab-tools" role="tab" aria-selected="false" aria-controls="panel-tools">Tools</button>
         <button type="button" id="tab-products" role="tab" aria-selected="false" aria-controls="panel-products">道具</button>
         <button type="button" id="tab-reports" role="tab" aria-selected="false" aria-controls="panel-reports">举报审核</button>
+        <button type="button" id="tab-accounts" role="tab" aria-selected="false" aria-controls="panel-accounts">账户</button>
+        <button type="button" id="admin-logout">退出登录</button>
       </div>
       <div id="panel-roles" role="tabpanel">
         <section class="role-board" id="role-overview">
@@ -312,7 +321,7 @@
       <form id="basic">
         <h2>基础</h2>
         <label>回放地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">停播时在观众页预览的视频，必须是 https。留空则不显示回放预览。</span></span> <input name="replayUrl" type="url" placeholder="留空则不显示回放预览" /></label>
-        <label>返回地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">以 http:// 或 https:// 开头。观众页左上角返回会进入加载判断直播界面。</span></span> <input name="exitUrl" type="url" placeholder="可留空" /></label>
+        <label>返回地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">以 http:// 或 https:// 开头。观众页左上角返回会跳到这个地址。</span></span> <input name="exitUrl" type="url" placeholder="可留空" /></label>
         <label>虚拟在线人数 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">加在真实观众人数上，显示在观众页右上角。榜单里会用随机昵称和头像补上这些观众，最多列出 20 个。0 表示不增加。最多 1000000。</span></span> <input name="virtualOnline" type="number" min="0" max="1000000" step="1" value="0" required /></label>
         <label>开启保存视频 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">只用于立即开播和临时开播。打开后会把 Guhwoo 推来的画面和声音存成文件。排期开播是否录制，在每条排期里单独设置。关闭后不录这些立即或临时场次；如果这场已经在录，会立刻停止。文件只留在这台服务器上。</span></span>
           <input name="saveVideo" type="checkbox" />
@@ -490,6 +499,18 @@
             <div id="mute-rows" class="report-cards"></div>
           </section>
         </div>
+      </div>
+      <div id="panel-accounts" role="tabpanel" hidden>
+        <h2>账户</h2>
+        <form id="account-create">
+          <label>用户名 <input name="username" required /></label>
+          <label>密码 <input name="password" required /></label>
+          <button type="submit">新增用户</button>
+        </form>
+        <ul id="account-rows"></ul>
+        <h3>登录记录</h3>
+        <p id="login-log-empty" hidden>暂无登录记录</p>
+        <ul id="login-log-rows"></ul>
       </div>
       <dialog id="room-dialog">
         <form id="room-dialog-form">

@@ -4,10 +4,17 @@ import path from 'node:path'
 import { activeOverride, currentPlan, formatNextStart, isInsideSchedule, nextBroadcastStart, overrideConflicts, parseDateTime } from './broadcastSchedule.js'
 import { isAllowedOrigin } from './origins.js'
 import { burnAiMark } from './recordMp4.js'
+import { createAdminSessions } from './adminSessions.js'
+import { loginIp } from './adminLoginLogs.js'
 
 function send(res, status, body) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
   res.end(JSON.stringify(body))
+}
+
+function bearer(req) {
+  const value = String(req.headers.authorization || '')
+  return value.startsWith('Bearer ') ? value.slice(7) : ''
 }
 
 function applyCors(req, res, allowedOrigins) {
@@ -191,7 +198,18 @@ function presentSchedule(store, scheduler) {
   }
 }
 
-export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null }) {
+export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null }) {
+  const sessions = adminUsers ? createAdminSessions({ users: adminUsers }) : null
+  function currentAdmin(req) {
+    return sessions?.userFor(bearer(req)) || ''
+  }
+  function requireAdmin(req, res) {
+    if (!sessions) return 'admin'
+    const user = currentAdmin(req)
+    if (user) return user
+    send(res, 401, { error: '请先登录' })
+    return ''
+  }
   let roleTestLock = Promise.resolve()
   function withRoleTestLock(task) {
     const run = roleTestLock.then(task, task)
@@ -221,6 +239,52 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
     }
     const url = new URL(req.url, 'http://localhost')
     try {
+      if (adminUsers && req.method === 'POST' && url.pathname === '/api/admin/login') {
+        const body = await readBody(req)
+        const username = String(body.username || '').trim()
+        const token = sessions.login(body.username, body.password)
+        adminLoginLogs?.record({ username, ok: Boolean(token), ip: loginIp(req) })
+        if (!token) return send(res, 401, { error: '账户或密码不正确' })
+        return send(res, 200, { token, username })
+      }
+      if (adminLoginLogs && req.method === 'GET' && url.pathname === '/api/admin/login-logs') {
+        if (!requireAdmin(req, res)) return
+        return send(res, 200, { logs: adminLoginLogs.list() })
+      }
+      if (adminUsers && req.method === 'POST' && url.pathname === '/api/admin/logout') {
+        sessions.logout(bearer(req))
+        return send(res, 200, { ok: true })
+      }
+      if (adminUsers && url.pathname === '/api/admin/users' && req.method === 'GET') {
+        if (!requireAdmin(req, res)) return
+        return send(res, 200, { users: adminUsers.list() })
+      }
+      if (adminUsers && url.pathname === '/api/admin/users' && req.method === 'POST') {
+        if (!requireAdmin(req, res)) return
+        return send(res, 200, { users: adminUsers.add(await readBody(req)) })
+      }
+      const userPrefix = '/api/admin/users/'
+      if (adminUsers && url.pathname.startsWith(userPrefix) && req.method === 'PUT') {
+        if (!requireAdmin(req, res)) return
+        const username = decodeURIComponent(url.pathname.slice(userPrefix.length))
+        const body = await readBody(req)
+        adminUsers.setPassword(username, body.password)
+        sessions.dropUser(username)
+        return send(res, 200, { users: adminUsers.list() })
+      }
+      if (adminUsers && url.pathname.startsWith(userPrefix) && req.method === 'DELETE') {
+        if (!requireAdmin(req, res)) return
+        const username = decodeURIComponent(url.pathname.slice(userPrefix.length))
+        adminUsers.remove(username)
+        sessions.dropUser(username)
+        return send(res, 200, { users: adminUsers.list() })
+      }
+      const adminLive = (req.method === 'POST' && url.pathname === '/api/live')
+        || (req.method === 'DELETE' && url.pathname === '/api/live')
+        || (req.method === 'POST' && url.pathname === '/api/live/control')
+      if (sessions && (url.pathname.startsWith('/api/admin/') || adminLive)) {
+        if (!requireAdmin(req, res)) return
+      }
       const recordingPrefix = '/media/recordings/'
       if (req.method === 'GET' && url.pathname.startsWith(recordingPrefix)) {
         const id = decodeURIComponent(url.pathname.slice(recordingPrefix.length))

@@ -8,6 +8,7 @@ import { createLiveRoom } from '../src/liveRoom.js'
 import { createReportStore } from '../src/reportStore.js'
 import { createMuteStore } from '../src/muteStore.js'
 import { createApp, listen } from '../src/http.js'
+import { adminLogin, adminUsersFor } from './adminAuth.js'
 
 async function start() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reports-http-'))
@@ -34,9 +35,11 @@ async function start() {
     funloomLogin: {
       viewer: (token) => (token === 'tok' ? { id: 'p1', nickname: '甲', avatarUrl: '' } : token === 'tok-2' ? { id: 'p2', nickname: '小北', avatarUrl: '' } : null),
     },
+    adminUsers: adminUsersFor(root),
   })
   const base = await listen(server)
-  return { base, room, reports, mutes }
+  const { headers } = await adminLogin(base)
+  return { base, room, reports, mutes, headers }
 }
 
 test('a signed-in viewer can report a public chat line', async () => {
@@ -118,14 +121,14 @@ test('host speech on the public screen cannot be reported', async () => {
 })
 
 test('admin can review reports and mute the reporter or the reported viewer', async () => {
-  const { base, room, reports, mutes } = await start()
+  const { base, room, reports, mutes, headers } = await start()
   await room.chat({ playerId: 'p2', nickname: '小北', avatarUrl: '' }, '晚上好！', '', 0, null, 'msg-1')
   await fetch(base + '/api/reports', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-chat-token': 'tok' },
     body: JSON.stringify({ messageId: 'msg-1', reason: '这条弹幕包含违规内容。' }),
   })
-  const listed = await (await fetch(base + '/api/admin/reports')).json()
+  const listed = await (await fetch(base + '/api/admin/reports', { headers })).json()
   assert.equal(listed.reports.length, 1)
   assert.equal(listed.reports[0].reporterName, '甲')
   assert.equal(listed.reports[0].nickname, '小北')
@@ -134,7 +137,7 @@ test('admin can review reports and mute the reporter or the reported viewer', as
   assert.equal(listed.reports[0].hostName, 'Aster')
   const muted = await fetch(base + `/api/admin/reports/${listed.reports[0].id}/mute`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ target: 'reported', minutes: 10 }),
   })
   assert.equal(muted.status, 200)
@@ -147,16 +150,16 @@ test('admin can review reports and mute the reporter or the reported viewer', as
   assert.equal((await viewerMute.json()).muted, true)
   const reporterMute = await fetch(base + `/api/admin/reports/${listed.reports[0].id}/mute`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ target: 'reporter', minutes: 30 }),
   })
   assert.equal(reporterMute.status, 200)
   assert.equal(mutes.current('p1').muted, true)
   assert.equal(reports.list()[0].status, 'handled')
-  const muteList = await (await fetch(base + '/api/admin/mutes')).json()
+  const muteList = await (await fetch(base + '/api/admin/mutes', { headers })).json()
   assert.equal(muteList.mutes.length, 2)
   assert.equal(muteList.mutes.some((item) => item.nickname === '小北' && item.minutes === 10 && item.reason === '因发言不当，被其他用户举报弹幕'), true)
-  const lifted = await fetch(base + '/api/admin/mutes/p2', { method: 'DELETE' })
+  const lifted = await fetch(base + '/api/admin/mutes/p2', { method: 'DELETE', headers })
   assert.equal(lifted.status, 200)
   assert.equal((await lifted.json()).mutes.some((item) => item.playerId === 'p2'), false)
   assert.equal(mutes.current('p2').muted, false)

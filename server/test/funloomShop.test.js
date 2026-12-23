@@ -9,6 +9,7 @@ import { FunloomApiError } from '@funloom/sdk/errors'
 import { createLiveRoom } from '../src/liveRoom.js'
 import { createApp, listen } from '../src/http.js'
 import { attachHub } from '../src/hub.js'
+import { adminLogin, adminUsersFor } from './adminAuth.js'
 
 function fixture(client) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
@@ -167,10 +168,11 @@ test('gift route broadcasts to watchers and wallet uses the chat token header', 
   })
   await shop.save({ items: [{ itemId: 'rose', emoji: '🌹', enabled: true }] })
   const room = createLiveRoom({ openSession: async () => ({ sessionId: 'sess', ready: async () => {}, subscribe() { return () => {} }, close: async () => {} }) })
-  const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], shop })
+  const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], shop, adminUsers: adminUsersFor(root) })
   broadcast = attachHub(server, { room, allowedOrigins: ['http://localhost:5173'], viewer: login.viewer }).broadcast
   const base = await listen(server)
-  const listedAdmin = await fetch(base + '/api/admin/products')
+  const { headers } = await adminLogin(base)
+  const listedAdmin = await fetch(base + '/api/admin/products', { headers })
   assert.equal(listedAdmin.status, 200)
   const listed = await fetch(base + '/api/products')
   assert.equal((await listed.json()).items[0].name, '玫瑰')

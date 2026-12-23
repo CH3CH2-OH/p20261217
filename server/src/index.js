@@ -21,9 +21,13 @@ import { createDanmakuPrefStore } from './danmakuPrefStore.js'
 import { shouldSaveLive } from './recordPolicy.js'
 import { createTencentModeratorFromStore } from './tencentModeration.js'
 import { createLiveStatus } from './liveStatus.js'
+import { createAdminUsers } from './adminUsers.js'
+import { createAdminLoginLogs } from './adminLoginLogs.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+const adminUsers = createAdminUsers({ file: path.join(root, 'data', 'adminUsers.json') })
+const adminLoginLogs = createAdminLoginLogs({ file: path.join(root, 'data', 'adminLoginLogs.json') })
 const gateway = createGuhwooGateway({
   fetch: globalThis.fetch,
   connectSocket(url) {
@@ -196,6 +200,8 @@ const server = createApp({
   },
   funloomLogin,
   avatars,
+  adminUsers,
+  adminLoginLogs,
   shop,
   scheduler,
   onScheduleSaved: () => {

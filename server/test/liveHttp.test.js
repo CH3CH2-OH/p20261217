@@ -9,6 +9,7 @@ import { createLiveRoom } from '../src/liveRoom.js'
 import { createApp, listen } from '../src/http.js'
 import { attachHub, audienceSnapshot, visibleDanmaku } from '../src/hub.js'
 import { createLiveStatus } from '../src/liveStatus.js'
+import { adminLogin, adminUsersFor } from './adminAuth.js'
 
 async function start(viewer = () => null, extra = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
@@ -38,7 +39,7 @@ async function start(viewer = () => null, extra = {}) {
       }
     },
   })
-  const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [] })
+  const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], adminUsers: adminUsersFor(root) })
   const hub = attachHub(server, {
     room,
     allowedOrigins: ['http://localhost:5173'],
@@ -55,21 +56,22 @@ async function start(viewer = () => null, extra = {}) {
   billing.read = (line) => hub.readDanmaku?.(line)
   billing.ret = (line) => hub.returnDanmaku?.(line)
   const base = await listen(server)
-  return { base, room, store, hub }
+  const { headers } = await adminLogin(base)
+  return { base, room, store, hub, headers }
 }
 
-test('live can start and stop without an admin token', async () => {
-  const { base } = await start()
-  const started = await fetch(base + '/api/live', { method: 'POST' })
+test('live start and stop need an admin session', async () => {
+  const { base, headers } = await start()
+  const started = await fetch(base + '/api/live', { method: 'POST', headers })
   assert.equal(started.status, 200)
   assert.equal((await started.json()).playbackUrl, '/media/live.flv')
-  const stop = await fetch(base + '/api/live', { method: 'DELETE' })
+  const stop = await fetch(base + '/api/live', { method: 'DELETE', headers })
   assert.equal(stop.status, 200)
   assert.equal((await stop.json()).status, 'idle')
 })
 
 test('chat before hello is rejected', async () => {
-  const { base } = await start()
+  const { base, headers } = await start()
   const ws = new WebSocket(base.replace('http', 'ws') + '/ws')
   await new Promise((resolve) => ws.once('open', resolve))
   ws.send(JSON.stringify({ type: 'chat', text: '你好' }))
@@ -107,7 +109,7 @@ function waitFor(socket, type, timeoutMs = 2000) {
 }
 
 test('several logged-in viewers can speak and everyone sees each message', async () => {
-  const { base } = await start((token) => {
+  const { base, headers } = await start((token) => {
     if (token === 'token-a') return { id: 'user-a', nickname: '甲', avatarUrl: 'https://cdn.example/a.png' }
     if (token === 'token-b') return { id: 'user-b', nickname: '乙', avatarUrl: 'https://cdn.example/b.png' }
     return null
@@ -141,10 +143,10 @@ test('several logged-in viewers can speak and everyone sees each message', async
 })
 
 test('a guest sees the public chat and only a logged-in viewer can speak', async () => {
-  const { base } = await start((token) => token === 'token-1'
+  const { base, headers } = await start((token) => token === 'token-1'
     ? { id: 'user-1', nickname: '小明', avatarUrl: 'https://cdn.example/a.png' }
     : null)
-  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
+  await fetch(base + '/api/live', { method: 'POST', headers })
   const guest = new WebSocket(base.replace('http', 'ws') + '/ws')
   const speaker = new WebSocket(base.replace('http', 'ws') + '/ws')
   await Promise.all([guest, speaker].map((socket) => new Promise((resolve) => socket.once('open', resolve))))
@@ -162,12 +164,12 @@ test('a guest sees the public chat and only a logged-in viewer can speak', async
 })
 
 test('logging in after watching as a guest still receives the current public chat and host caption', async () => {
-  const { base } = await start((token) => {
+  const { base, headers } = await start((token) => {
     if (token === 'token-1') return { id: 'user-1', nickname: '小明', avatarUrl: 'https://cdn.example/a.png' }
     if (token === 'token-2') return { id: 'user-2', nickname: '小红', avatarUrl: 'https://cdn.example/b.png' }
     return null
   }, { autoSpeak: true })
-  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
+  await fetch(base + '/api/live', { method: 'POST', headers })
   const guest = await openSocket(base)
   const speaker = await openSocket(base)
   guest.send(JSON.stringify({ type: 'watch' }))
@@ -192,7 +194,7 @@ test('logging in after watching as a guest still receives the current public cha
 })
 
 test('the room reports who is watching and drops them when they leave', async () => {
-  const { base } = await start((token) => token === 'token-a'
+  const { base, headers } = await start((token) => token === 'token-a'
     ? { id: 'user-a', nickname: '甲', avatarUrl: 'https://cdn.example/a.png' }
     : null)
   const guest = await openSocket(base)
@@ -232,7 +234,7 @@ test('a tiered danmaku is shown from the known balance before the charge finishe
   const charges = []
   let finishCharge = () => {}
   const gate = new Promise((resolve) => { finishCharge = resolve })
-  const { base } = await start((token) => token === 'token-1'
+  const { base, headers } = await start((token) => token === 'token-1'
     ? { id: 'user-1', nickname: '小明', avatarUrl: '' }
     : null, {
     quoteDanmaku: async (token, body) => {
@@ -261,7 +263,7 @@ test('a tiered danmaku is shown from the known balance before the charge finishe
   speaker.send(JSON.stringify({ type: 'chat', text: '未开播', itemId: 'green-1', idempotencyKey: 'danmaku-key-0' }))
   assert.equal((await offAir).error, '当前没有直播')
   assert.equal(charges.length, 0)
-  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
+  await fetch(base + '/api/live', { method: 'POST', headers })
   const chatPromise = waitFor(guest, 'chat')
   const paidPromise = waitFor(speaker, 'danmaku.paid')
   speaker.send(JSON.stringify({ type: 'chat', text: '加油', itemId: 'green-1', idempotencyKey: 'danmaku-key-1', tier: 'red', price: 1 }))
@@ -304,8 +306,8 @@ test('a tiered danmaku is shown from the known balance before the charge finishe
 })
 
 test('the off-air viewer count keeps the highest audience from the last live', async () => {
-  const { base, store, hub } = await start(() => null, { virtualOnline: () => 4 })
-  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
+  const { base, store, hub, headers } = await start(() => null, { virtualOnline: () => 4 })
+  await fetch(base + '/api/live', { method: 'POST', headers })
   const first = await openSocket(base, '203.0.113.10')
   const second = await openSocket(base, '203.0.113.11')
   const full = new Promise((resolve, reject) => {
@@ -331,7 +333,7 @@ test('the off-air viewer count keeps the highest audience from the last live', a
   store.beginBroadcast(new Date('2026-12-18T02:00:00Z'))
   const record = store.finishBroadcast(new Date('2026-12-18T02:10:00Z'), hub.sessionStats())
   assert.equal(record.viewers, 6)
-  await fetch(base + '/api/live', { method: 'DELETE', headers: { authorization: 'Bearer secret' } })
+  await fetch(base + '/api/live', { method: 'DELETE', headers })
   const body = await (await fetch(base + '/api/live')).json()
   assert.equal(body.status, 'idle')
   assert.equal(body.records[0].viewers, 6)
@@ -348,10 +350,10 @@ test('audience lists the bigger KK contribution first', () => {
 })
 
 test('audience contribution accepts two-decimal KK amounts', async () => {
-  const { base, hub } = await start((token) => token === 'token-a'
+  const { base, hub, headers } = await start((token) => token === 'token-a'
     ? { id: 'user-a', nickname: '甲', avatarUrl: '' }
     : null)
-  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
+  await fetch(base + '/api/live', { method: 'POST', headers })
   const speaker = await openSocket(base)
   try {
     speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-a' }))
@@ -369,7 +371,7 @@ test('audience contribution accepts two-decimal KK amounts', async () => {
 })
 
 test('the same account counts once and guests are grouped by address', async () => {
-  const { base } = await start((token) => token === 'token-a'
+  const { base, headers } = await start((token) => token === 'token-a'
     ? { id: 'user-a', nickname: '甲', avatarUrl: '' }
     : null)
   const home = await openSocket(base, '203.0.113.10')
@@ -405,7 +407,7 @@ test('the same account counts once and guests are grouped by address', async () 
 })
 
 test('a later login for the same account kicks the earlier socket', async () => {
-  const { base, hub } = await start((token) => {
+  const { base, hub, headers } = await start((token) => {
     if (token === 'token-a' || token === 'token-b') return { id: 'user-a', nickname: '甲', avatarUrl: '' }
     return null
   })
@@ -428,7 +430,7 @@ test('a later login for the same account kicks the earlier socket', async () => 
 })
 
 test('kickAccount notifies a logged-in socket that the account signed in elsewhere', async () => {
-  const { base, hub } = await start((token) => token === 'token-a'
+  const { base, hub, headers } = await start((token) => token === 'token-a'
     ? { id: 'user-a', nickname: '甲', avatarUrl: '' }
     : null)
   const socket = await openSocket(base)
@@ -480,27 +482,28 @@ test('temporary live preview reports conflicts and start can interrupt', async (
       sessionId: 'sess_1', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {},
     }),
   })
-  const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [] })
+  const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], adminUsers: adminUsersFor(root) })
   const base = await listen(server)
+  const { headers } = await adminLogin(base)
   const preview = await fetch(base + '/api/admin/temp-live/preview', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00' }),
   })
   assert.equal(preview.status, 200)
   assert.equal((await preview.json()).conflicts[0].planId, 'hosta')
-  await fetch(base + '/api/live', { method: 'POST' })
+  await fetch(base + '/api/live', { method: 'POST', headers })
   assert.equal(room.getState().status, 'live')
   const blocked = await fetch(base + '/api/admin/temp-live', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00' }),
   })
   assert.equal(blocked.status, 409)
   assert.equal((await blocked.json()).error, '排期冲突')
   const started = await fetch(base + '/api/admin/temp-live', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00', confirmConflicts: true }),
   })
   assert.equal(started.status, 200)
@@ -557,11 +560,12 @@ test('temporary live for a role opens that role image and faces', async () => {
       }
     },
   })
-  const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [] })
+  const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], adminUsers: adminUsersFor(root) })
   const base = await listen(server)
+  const { headers } = await adminLogin(base)
   const started = await fetch(base + '/api/admin/temp-live', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ source: 'role', roleId: roleB, startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
   })
   assert.equal(started.status, 200)
@@ -575,13 +579,13 @@ test('temporary live for a role opens that role image and faces', async () => {
 
 test('a later viewer receives danmaku that is still on screen', async () => {
   let clock = 1_000_000
-  const { base } = await start((token) => token === 'token-1'
+  const { base, headers } = await start((token) => token === 'token-1'
     ? { id: 'user-1', nickname: '小明', avatarUrl: 'https://cdn.example/a.png' }
     : null, {
     now: () => clock,
     chargeDanmaku: async () => ({ tier: 'green', seconds: 30, price: 20, name: '绿色弹幕' }),
   })
-  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
+  await fetch(base + '/api/live', { method: 'POST', headers })
   const speaker = await openSocket(base)
   speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
   await nextMessage(speaker)
@@ -620,20 +624,20 @@ test('a later viewer receives danmaku that is still on screen', async () => {
 
 test('starting a new live does not replay the previous danmaku', async () => {
   let clock = 2_000_000
-  const { base } = await start((token) => token === 'token-1'
+  const { base, headers } = await start((token) => token === 'token-1'
     ? { id: 'user-1', nickname: '小明', avatarUrl: 'https://cdn.example/a.png' }
     : null, {
     now: () => clock,
     chargeDanmaku: async () => ({ tier: 'green', seconds: 30, price: 20, name: '绿色弹幕' }),
   })
-  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
+  await fetch(base + '/api/live', { method: 'POST', headers })
   const speaker = await openSocket(base)
   speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
   await nextMessage(speaker)
   speaker.send(JSON.stringify({ type: 'chat', text: '上一场弹幕', itemId: 'green-1', idempotencyKey: 'danmaku-key-prev' }))
   await waitFor(speaker, 'chat')
-  await fetch(base + '/api/live', { method: 'DELETE', headers: { authorization: 'Bearer secret' } })
-  await fetch(base + '/api/live', { method: 'POST', headers: { authorization: 'Bearer secret' } })
+  await fetch(base + '/api/live', { method: 'DELETE', headers })
+  await fetch(base + '/api/live', { method: 'POST', headers })
   const late = await openSocket(base)
   const lateMessages = []
   late.on('message', (data) => lateMessages.push(JSON.parse(data.toString())))
@@ -662,25 +666,26 @@ test('admin live reports tools test separately from official live', async () => 
       sessionId: 'sess_1', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {},
     }),
   })
-  const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [] })
+  const server = createApp({ store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], adminUsers: adminUsersFor(root) })
   const base = await listen(server)
+  const { headers } = await adminLogin(base)
   const started = await fetch(base + '/api/admin/temp-live', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
   })
   assert.equal(started.status, 200)
-  const live = await (await fetch(base + '/api/admin/live')).json()
+  const live = await (await fetch(base + '/api/admin/live', { headers })).json()
   assert.equal(live.status, 'live')
   assert.equal(live.source, 'tools')
-  await fetch(base + '/api/live', { method: 'DELETE' })
+  await fetch(base + '/api/live', { method: 'DELETE', headers })
   const official = await fetch(base + '/api/admin/temp-live', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ source: 'role', roleId, startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
   })
   assert.equal(official.status, 200)
-  const officialLive = await (await fetch(base + '/api/admin/live')).json()
+  const officialLive = await (await fetch(base + '/api/admin/live', { headers })).json()
   assert.equal(officialLive.status, 'live')
   assert.equal(officialLive.source, 'role')
 })
@@ -710,10 +715,12 @@ test('role test stays off the public live', async () => {
   const server = createApp({
     store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, roleTest,
     voices: async () => [],
+    adminUsers: adminUsersFor(root),
     media: { httpPort: 8000, streamName: () => store.loadGuhwoo().streamKey, testStreamName: () => store.loadAccount().testStreamKey },
   })
   const base = await listen(server)
-  const started = await fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roleId: draftId }) })
+  const { headers } = await adminLogin(base)
+  const started = await fetch(base + '/api/admin/role-test', { method: 'POST', headers, body: JSON.stringify({ roleId: draftId }) })
   const body = await started.json()
   assert.equal(started.status, 200)
   assert.equal(body.status, 'live')
@@ -754,10 +761,12 @@ test('role test chat reaches the host without charging', async () => {
     room: createLiveRoom({ openSession: async () => { throw new Error('official') } }),
     roleTest,
     voices: async () => [],
+    adminUsers: adminUsersFor(),
   })
   const base = await listen(server)
-  const low = await fetch(base + '/api/admin/role-test/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '低档', tier: 'blue', seconds: 30, price: 1 }) })
-  const high = await fetch(base + '/api/admin/role-test/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '高档', tier: 'red', seconds: 30, price: 9 }) })
+  const { headers } = await adminLogin(base)
+  const low = await fetch(base + '/api/admin/role-test/chat', { method: 'POST', headers, body: JSON.stringify({ text: '低档', tier: 'blue', seconds: 30, price: 1 }) })
+  const high = await fetch(base + '/api/admin/role-test/chat', { method: 'POST', headers, body: JSON.stringify({ text: '高档', tier: 'red', seconds: 30, price: 9 }) })
   assert.equal(low.status, 200)
   assert.equal(high.status, 200)
   assert.deepEqual(sent, ['低档'])
@@ -806,12 +815,14 @@ test('overlapping role test starts do not open a second Guhwoo session', async (
     room: createLiveRoom({ openSession: async () => { throw new Error('official') } }),
     roleTest,
     voices: async () => [],
+    adminUsers: adminUsersFor(root),
   })
   const base = await listen(server)
+  const { headers } = await adminLogin(base)
   const body = JSON.stringify({ roleId })
   const [first, second] = await Promise.all([
-    fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body }),
-    fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body }),
+    fetch(base + '/api/admin/role-test', { method: 'POST', headers, body }),
+    fetch(base + '/api/admin/role-test', { method: 'POST', headers, body }),
   ])
   const firstBody = await first.json()
   const secondBody = await second.json()
@@ -821,7 +832,7 @@ test('overlapping role test starts do not open a second Guhwoo session', async (
   assert.equal(secondBody.status, 'live')
   assert.equal(created, 2)
   assert.equal(open, 1)
-  await fetch(base + '/api/admin/role-test', { method: 'DELETE' })
+  await fetch(base + '/api/admin/role-test', { method: 'DELETE', headers })
 })
 
 test('role test status lists SDK stages while the session is starting', async () => {
@@ -846,14 +857,15 @@ test('role test status lists SDK stages while the session is starting', async ()
     },
   })
   const server = createApp({
-    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, roleTest, voices: async () => [],
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, roleTest, voices: async () => [], adminUsers: adminUsersFor(root),
   })
   const base = await listen(server)
-  const pending = fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roleId }) })
+  const { headers } = await adminLogin(base)
+  const pending = fetch(base + '/api/admin/role-test', { method: 'POST', headers, body: JSON.stringify({ roleId }) })
   try {
     let mid = null
     for (let i = 0; i < 40; i += 1) {
-      mid = await fetch(base + '/api/admin/role-test').then((response) => response.json())
+      mid = await fetch(base + '/api/admin/role-test', { headers }).then((response) => response.json())
       if (mid.status === 'starting') break
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
@@ -896,18 +908,19 @@ test('official live status lists SDK stages while temp live is starting', async 
     },
   })
   const server = createApp({
-    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [],
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], adminUsers: adminUsersFor(root),
   })
   const base = await listen(server)
+  const { headers } = await adminLogin(base)
   const pending = fetch(base + '/api/admin/temp-live', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ source: 'role', roleId, startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
   })
   try {
     let mid = null
     for (let i = 0; i < 40; i += 1) {
-      mid = await fetch(base + '/api/admin/live').then((response) => response.json())
+      mid = await fetch(base + '/api/admin/live', { headers }).then((response) => response.json())
       if (mid.status === 'starting') break
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
@@ -917,7 +930,7 @@ test('official live status lists SDK stages while temp live is starting', async 
     const started = await pending
     const body = await started.json()
     assert.equal(started.status, 200)
-    const live = await fetch(base + '/api/admin/live').then((response) => response.json())
+    const live = await fetch(base + '/api/admin/live', { headers }).then((response) => response.json())
     assert.equal(live.status, 'live')
     assert.equal((live.stages || []).some((item) => item.text === '真正在开播'), true)
     assert.equal((body.stages || live.stages || []).some((item) => item.text === '真正在开播'), true)
@@ -961,11 +974,13 @@ test('starting another role stops the current test before opening a new session'
     room: createLiveRoom({ openSession: async () => { throw new Error('official') } }),
     roleTest,
     voices: async () => [],
+    adminUsers: adminUsersFor(root),
   })
   const base = await listen(server)
-  const first = await fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roleId: firstId }) })
+  const { headers } = await adminLogin(base)
+  const first = await fetch(base + '/api/admin/role-test', { method: 'POST', headers, body: JSON.stringify({ roleId: firstId }) })
   assert.equal(first.status, 200)
-  const second = await fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roleId: secondId }) })
+  const second = await fetch(base + '/api/admin/role-test', { method: 'POST', headers, body: JSON.stringify({ roleId: secondId }) })
   const body = await second.json()
   assert.equal(second.status, 200)
   assert.equal(body.status, 'live')
@@ -973,7 +988,7 @@ test('starting another role stops the current test before opening a new session'
   assert.equal(body.roleId, secondId)
   assert.equal(peak, 1)
   assert.deepEqual(opened, ['豆包', '新角色'])
-  const state = await fetch(base + '/api/admin/role-test').then((response) => response.json())
+  const state = await fetch(base + '/api/admin/role-test', { headers }).then((response) => response.json())
   assert.equal(state.status, 'live')
   assert.equal(state.roleId, secondId)
   assert.equal(state.hostName, '新角色')
@@ -996,10 +1011,11 @@ test('role test refuses to share the official key while official live is running
     openSession: async () => { opened += 1; throw new Error('should not open') },
   })
   const server = createApp({
-    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, roleTest, voices: async () => [],
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, roleTest, voices: async () => [], adminUsers: adminUsersFor(root),
   })
   const base = await listen(server)
-  const started = await fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roleId }) })
+  const { headers } = await adminLogin(base)
+  const started = await fetch(base + '/api/admin/role-test', { method: 'POST', headers, body: JSON.stringify({ roleId }) })
   const body = await started.json()
   assert.equal(started.status, 409)
   assert.match(body.error, /同一把|测试 key|并发/)
@@ -1022,13 +1038,14 @@ test('role test stops itself 5 seconds after the admin page stops watching', asy
     openSession: async () => ({ sessionId: 'sess', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {} }),
   })
   const server = createApp({
-    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, roleTest, voices: async () => [],
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, roleTest, voices: async () => [], adminUsers: adminUsersFor(root),
   })
   const base = await listen(server)
-  const started = await fetch(base + '/api/admin/role-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roleId }) })
+  const { headers } = await adminLogin(base)
+  const started = await fetch(base + '/api/admin/role-test', { method: 'POST', headers, body: JSON.stringify({ roleId }) })
   assert.equal(started.status, 200)
   assert.equal(roleTest.getState().status, 'live')
-  await fetch(base + '/api/admin/role-test')
+  await fetch(base + '/api/admin/role-test', { headers })
   await new Promise((resolve) => setTimeout(resolve, 3500))
   assert.equal(roleTest.getState().status, 'live')
   await new Promise((resolve) => setTimeout(resolve, 2500))
@@ -1036,10 +1053,10 @@ test('role test stops itself 5 seconds after the admin page stops watching', asy
 })
 
 test('blocked viewer chat is not broadcast', async () => {
-  const { base } = await start((token) => token === 'token-1' ? { id: 'user-1', nickname: '小明', avatarUrl: '' } : null, {
+  const { base, headers } = await start((token) => token === 'token-1' ? { id: 'user-1', nickname: '小明', avatarUrl: '' } : null, {
     moderateChat: async (text) => ({ allow: text !== '坏评论' }),
   })
-  await fetch(base + '/api/live', { method: 'POST' })
+  await fetch(base + '/api/live', { method: 'POST', headers })
   const guest = await openSocket(base)
   const speaker = await openSocket(base)
   guest.send(JSON.stringify({ type: 'watch' }))
@@ -1066,7 +1083,7 @@ test('blocked viewer chat is not broadcast', async () => {
 
 test('paid danmaku is moderated before quoting', async () => {
   const quotes = []
-  const { base } = await start((token) => token === 'token-1' ? { id: 'user-1', nickname: '小明', avatarUrl: '' } : null, {
+  const { base, headers } = await start((token) => token === 'token-1' ? { id: 'user-1', nickname: '小明', avatarUrl: '' } : null, {
     moderateChat: async (text) => ({ allow: text !== '坏弹幕' }),
     quoteDanmaku: async (token, body) => {
       quotes.push(body)
@@ -1075,7 +1092,7 @@ test('paid danmaku is moderated before quoting', async () => {
     collectDanmaku: async () => ({ balance: 70, currency: 'diamonds', tier: 'green', seconds: 90, price: 30, name: '绿色弹幕' }),
     releaseDanmaku: async () => ({ balance: 100, currency: 'diamonds' }),
   })
-  await fetch(base + '/api/live', { method: 'POST' })
+  await fetch(base + '/api/live', { method: 'POST', headers })
   const speaker = await openSocket(base)
   speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
   await nextMessage(speaker)
@@ -1090,10 +1107,10 @@ test('paid danmaku is moderated before quoting', async () => {
 })
 
 test('moderation failure still broadcasts the comment', async () => {
-  const { base } = await start((token) => token === 'token-1' ? { id: 'user-1', nickname: '小明', avatarUrl: '' } : null, {
+  const { base, headers } = await start((token) => token === 'token-1' ? { id: 'user-1', nickname: '小明', avatarUrl: '' } : null, {
     moderateChat: async () => { throw new Error('tencent down') },
   })
-  await fetch(base + '/api/live', { method: 'POST' })
+  await fetch(base + '/api/live', { method: 'POST', headers })
   const guest = await openSocket(base)
   const speaker = await openSocket(base)
   guest.send(JSON.stringify({ type: 'watch' }))
@@ -1111,7 +1128,7 @@ test('moderation failure still broadcasts the comment', async () => {
 
 test('a muted viewer cannot send chat or paid danmaku', async () => {
   const quotes = []
-  const { base } = await start((token) => token === 'token-1' ? { id: 'user-1', nickname: '小明', avatarUrl: '' } : null, {
+  const { base, headers } = await start((token) => token === 'token-1' ? { id: 'user-1', nickname: '小明', avatarUrl: '' } : null, {
     chatMute: (playerId) => playerId === 'user-1'
       ? { muted: true, notice: '禁止发言 10分钟，原因：因发言不当，被其他用户举报弹幕' }
       : { muted: false },
@@ -1122,7 +1139,7 @@ test('a muted viewer cannot send chat or paid danmaku', async () => {
     collectDanmaku: async () => ({ balance: 70, currency: 'diamonds', tier: 'green', seconds: 90, price: 30, name: '绿色弹幕' }),
     releaseDanmaku: async () => ({ balance: 100, currency: 'diamonds' }),
   })
-  await fetch(base + '/api/live', { method: 'POST' })
+  await fetch(base + '/api/live', { method: 'POST', headers })
   const speaker = await openSocket(base)
   speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
   await nextMessage(speaker)
@@ -1183,24 +1200,25 @@ test('official live writes a status snapshot that another admin read can see, th
     if (event.status === 'idle') liveStatus.clear()
   })
   const server = createApp({
-    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], liveStatus,
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], liveStatus, adminUsers: adminUsersFor(root),
   })
   const base = await listen(server)
+  const { headers } = await adminLogin(base)
   try {
     const started = await fetch(base + '/api/admin/temp-live', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers,
       body: JSON.stringify({ source: 'role', roleId, startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
     })
     assert.equal(started.status, 200)
-    const live = await fetch(base + '/api/admin/live').then((response) => response.json())
+    const live = await fetch(base + '/api/admin/live', { headers }).then((response) => response.json())
     assert.equal(live.status, 'live')
     assert.equal(live.hostName, '正式主播')
     assert.equal((live.stages || []).some((item) => item.text === '正在创建会话'), true)
     assert.equal(fs.existsSync(path.join(dataDir, 'liveStatus.json')), true)
-    const stopped = await fetch(base + '/api/live', { method: 'DELETE' })
+    const stopped = await fetch(base + '/api/live', { method: 'DELETE', headers })
     assert.equal(stopped.status, 200)
-    const idle = await fetch(base + '/api/admin/live').then((response) => response.json())
+    const idle = await fetch(base + '/api/admin/live', { headers }).then((response) => response.json())
     assert.equal(idle.status, 'idle')
     assert.equal(fs.existsSync(path.join(dataDir, 'liveStatus.json')), false)
   } finally {
@@ -1236,19 +1254,20 @@ test('tools live does not write the official status snapshot', async () => {
     if (event.status === 'idle') liveStatus.clear()
   })
   const server = createApp({
-    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], liveStatus,
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], liveStatus, adminUsers: adminUsersFor(root),
   })
   const base = await listen(server)
+  const { headers } = await adminLogin(base)
   try {
     const started = await fetch(base + '/api/admin/temp-live', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers,
       body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
     })
     assert.equal(started.status, 200)
     assert.equal(fs.existsSync(path.join(dataDir, 'liveStatus.json')), false)
   } finally {
-    await fetch(base + '/api/live', { method: 'DELETE' }).catch(() => {})
+    await fetch(base + '/api/live', { method: 'DELETE', headers }).catch(() => {})
     server.close()
   }
 })
