@@ -196,6 +196,12 @@ function applyDefaultDanmaku() {
   return true
 }
 
+function releaseChosenTier() {
+  tierChosen = false
+  selected = null
+  if (!applyDefaultDanmaku()) syncSendLabel()
+}
+
 function renderTiers() {
   const current = products.find((item) => item.itemId === selectedTierId) || products[0]
   selectedTierId = current?.itemId || ''
@@ -339,6 +345,7 @@ async function postChat(text: string) {
   minePageIndex = 0
   renderMine()
   input.value = ''
+  releaseChosenTier()
   syncSendLabel()
   error.textContent = ''
   await paintRoleTestRoom()
@@ -492,6 +499,9 @@ tierGrid.addEventListener('change', (event) => {
   if (!item) return
   if (!box.checked) {
     writeDefaultDanmakuId(localStorage, '')
+    tierChosen = false
+    selected = null
+    syncSendLabel()
     return
   }
   writeDefaultDanmakuId(localStorage, item.itemId)

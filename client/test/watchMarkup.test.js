@@ -510,14 +510,16 @@ test('my SC keeps ordinary danmaku after a paid send', () => {
   assert.match(restore, /rememberMine\(/)
 })
 
-test('a chosen danmaku tier stays after send and only the picked chip reopens the sheet', () => {
+test('a chosen danmaku tier stays after send only when a default is set', () => {
   const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
   const paid = script.slice(script.indexOf("event.type === 'danmaku.paid'"), script.indexOf("event.type === 'danmaku.returned'"))
   const submit = script.slice(script.indexOf("chat.addEventListener('submit'"), script.indexOf("document.querySelector('#charge-cancel')"))
   const change = script.slice(script.indexOf("changeTier.addEventListener('click'"), script.indexOf('function postChat'))
-  assert.equal(paid.includes('tierChosen = false'), false)
   assert.match(paid, /chat\.reset\(\)/)
-  assert.match(paid, /syncSendLabel\(\)/)
+  assert.match(paid, /releaseChosenTier\(/)
+  const release = script.slice(script.indexOf('function releaseChosenTier'), script.indexOf('async function loadDefaultDanmaku'))
+  assert.match(release, /tierChosen = false/)
+  assert.match(release, /applyDefaultDanmaku\(/)
   assert.match(submit, /if \(!tierChosen\)/)
   assert.match(submit, /setTierOpen\(true\)/)
   assert.match(change, /setTierOpen\(true\)/)
@@ -545,6 +547,22 @@ test('each tier card has a default checkbox that remembers the danmaku and skips
   const save = script.slice(script.indexOf('async function saveDefaultDanmaku'), script.indexOf('async function syncDefaultDanmaku'))
   assert.match(save, /\/api\/danmaku-default/)
   assert.match(save, /PUT/)
+})
+
+test('unchecking the default danmaku asks for a tier again on the next send', () => {
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const boxes = script.slice(script.indexOf("tierGrid.addEventListener('change'"), script.indexOf("document.querySelector('#tier-close')"))
+  const paid = script.slice(script.indexOf("event.type === 'danmaku.paid'"), script.indexOf("event.type === 'danmaku.returned'"))
+  const submit = script.slice(script.indexOf("chat.addEventListener('submit'"), script.indexOf("document.querySelector('#charge-cancel')"))
+  const uncheck = boxes.slice(boxes.indexOf('if (!box.checked)'), boxes.indexOf('void saveDefaultDanmaku(item.itemId)'))
+  assert.match(uncheck, /saveDefaultDanmaku\(''\)/)
+  assert.match(uncheck, /tierChosen = false/)
+  assert.match(paid, /releaseChosenTier\(/)
+  const release = script.slice(script.indexOf('function releaseChosenTier'), script.indexOf('async function loadDefaultDanmaku'))
+  assert.match(release, /applyDefaultDanmaku\(/)
+  assert.match(release, /tierChosen = false/)
+  assert.match(submit, /if \(!tierChosen\)/)
+  assert.match(submit, /setTierOpen\(true\)/)
 })
 
 test('tier cards put the default checkbox inside on the right and the selected mark beside the title', () => {

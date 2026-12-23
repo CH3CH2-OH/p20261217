@@ -389,6 +389,11 @@ function applyDefaultDanmaku() {
   return true
 }
 
+function releaseChosenTier() {
+  tierChosen = false
+  if (!applyDefaultDanmaku()) syncSendLabel()
+}
+
 async function loadDefaultDanmaku() {
   if (!player?.chatToken) {
     defaultDanmakuId = ''
@@ -1416,7 +1421,7 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
     }
     sending = false
     if (typeof event.balance === 'number') showBalance(event.balance, event.currency)
-    syncSendLabel()
+    releaseChosenTier()
   }
   if (event.type === 'danmaku.returned') {
     returnMine(event.id || '')
@@ -1874,6 +1879,8 @@ tierGrid.addEventListener('change', (event) => {
   if (!item) return
   if (!box.checked) {
     void saveDefaultDanmaku('')
+    tierChosen = false
+    syncSendLabel()
     return
   }
   void saveDefaultDanmaku(item.itemId)

@@ -93,13 +93,15 @@ test('role test my SC keeps ordinary danmaku after send', () => {
   assert.match(post, /plain/)
 })
 
-test('a chosen role-test danmaku tier stays after send and only the picked chip reopens the sheet', () => {
+test('a chosen role-test danmaku tier stays after send only when a default is set', () => {
   const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
   const post = source.slice(source.indexOf('async function postChat'), source.indexOf('export async function startRoleTestRoom'))
   const submit = source.slice(source.indexOf("chat.addEventListener('submit'"), source.indexOf("tierGrid.addEventListener('click'"))
   const change = source.slice(source.indexOf("document.querySelector('#rt-change-tier')"), source.indexOf("document.querySelector('#rt-charge-cancel')"))
-  assert.equal(post.includes('tierChosen = false'), false)
-  assert.equal(post.includes('selected = null'), false)
+  assert.match(post, /releaseChosenTier\(/)
+  const release = source.slice(source.indexOf('function releaseChosenTier'), source.indexOf('function renderTiers'))
+  assert.match(release, /tierChosen = false/)
+  assert.match(release, /applyDefaultDanmaku\(/)
   assert.match(post, /input\.value = ''/)
   assert.match(post, /syncSendLabel\(\)/)
   assert.match(submit, /if \(!tierChosen\)/)
@@ -122,6 +124,22 @@ test('role test tier cards can set a default danmaku and skip later tier sheets'
   const render = source.slice(source.indexOf('function renderTiers'), source.indexOf('function syncSendLabel'))
   assert.match(render, /tier-card-title/)
   assert.match(render, /card\.append\([\s\S]*label\)/)
+})
+
+test('unchecking the role-test default danmaku asks for a tier again on the next send', () => {
+  const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  const boxes = source.slice(source.indexOf("tierGrid.addEventListener('change'"), source.indexOf("document.querySelector('#rt-tier-close')"))
+  const post = source.slice(source.indexOf('async function postChat'), source.indexOf('export async function startRoleTestRoom'))
+  const submit = source.slice(source.indexOf("chat.addEventListener('submit'"), source.indexOf("tierGrid.addEventListener('click'"))
+  const uncheck = boxes.slice(boxes.indexOf('if (!box.checked)'), boxes.indexOf('writeDefaultDanmakuId(localStorage, item.itemId)'))
+  assert.match(uncheck, /writeDefaultDanmakuId\(localStorage, ''\)/)
+  assert.match(uncheck, /tierChosen = false/)
+  assert.match(post, /releaseChosenTier\(/)
+  const release = source.slice(source.indexOf('function releaseChosenTier'), source.indexOf('function renderTiers'))
+  assert.match(release, /applyDefaultDanmaku\(/)
+  assert.match(release, /tierChosen = false/)
+  assert.match(submit, /if \(!tierChosen\)/)
+  assert.match(submit, /tierSheet\.hidden = false/)
 })
 
 test('role test host lines cannot be selected for reporting', () => {
