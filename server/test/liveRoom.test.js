@@ -342,6 +342,36 @@ test('stop during starting waits for the session and closes it', async () => {
   assert.equal(room.getState().status, 'idle')
 })
 
+test('stop during starting marks closing before the session finishes opening', async () => {
+  const gate = deferred()
+  const events = []
+  const room = createLiveRoom({
+    openSession: async () => {
+      await gate.promise
+      return {
+        sessionId: 'sess_start_close',
+        ready: async () => {},
+        userText: async () => {},
+        subscribe: () => () => {},
+        close: async () => {},
+      }
+    },
+  })
+  room.subscribe((event) => events.push(event))
+  const starting = room.start(config)
+  await Promise.resolve()
+  assert.equal(room.getState().status, 'starting')
+  const stopping = room.stop()
+  await Promise.resolve()
+  assert.equal(room.getState().status, 'closing')
+  assert.equal(events.some((event) => event.type === 'live.state' && event.status === 'closing'), true)
+  gate.resolve()
+  await starting.catch(() => {})
+  await stopping
+  assert.equal(events.some((event) => event.type === 'live.state' && event.status === 'live'), false)
+  assert.equal(room.getState().status, 'idle')
+})
+
 test('stopping releases the session id and a failed close keeps it', async () => {
   const released = []
   let closes = 0

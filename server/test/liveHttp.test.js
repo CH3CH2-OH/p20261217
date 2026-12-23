@@ -1302,6 +1302,61 @@ test('closing official live clears the snapshot and admin live reports closing',
   }
 })
 
+test('stopping while the official live is still starting reports closing to watchers', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({
+    dataDir: path.join(root, 'data'),
+    projectRoot: root,
+    now: () => new Date('2026-12-21T05:43:00Z'),
+  })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret', hostName: '正式主播', image: 'https://example.com/role.png', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10',
+  })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, { hostName: '正式主播', image: 'https://example.com/role.png', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true })
+  let finishStart
+  const room = createLiveRoom({
+    openSession: async () => {
+      await new Promise((resolve) => { finishStart = resolve })
+      return {
+        sessionId: 'sess',
+        ready: async () => {},
+        userText: async () => {},
+        subscribe: () => () => {},
+        close: async () => {},
+      }
+    },
+  })
+  const server = createApp({
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], adminUsers: adminUsersFor(root),
+  })
+  const base = await listen(server)
+  const { headers } = await adminLogin(base)
+  try {
+    const starting = fetch(base + '/api/live', { method: 'POST', headers })
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      if (room.getState().status === 'starting') break
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.equal(room.getState().status, 'starting')
+    const stopping = fetch(base + '/api/live', { method: 'DELETE', headers })
+    let watch = null
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      watch = await fetch(base + '/api/live').then((response) => response.json())
+      if (watch.status === 'closing') break
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.equal(watch.status, 'closing')
+    finishStart()
+    assert.equal((await starting).status, 200)
+    assert.equal((await stopping).status, 200)
+  } finally {
+    finishStart?.()
+    server.close()
+  }
+})
+
 test('official live snapshot is cleared when the room starts closing', () => {
   const index = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
   assert.match(index, /event\.status === 'closing' \|\| event\.status === 'idle'/)

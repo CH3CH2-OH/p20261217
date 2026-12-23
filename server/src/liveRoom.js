@@ -232,20 +232,23 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
             }
           })
           await handle.ready()
+          if (status === 'closing') return publicState()
           status = 'live'
           emitState()
           return publicState()
         } catch (error) {
-          let released = false
-          if (handle) {
-            try {
-              await handle.close()
-              released = true
-            } catch {
-              released = false
+          if (status !== 'closing') {
+            let released = false
+            if (handle) {
+              try {
+                await handle.close()
+                released = true
+              } catch {
+                released = false
+              }
             }
+            reset(released)
           }
-          reset(released)
           if (error.status === 429) throw httpError(429, 'Guhwoo 当前套餐的并发会话已满，请先结束占用中的直播或测试')
           if (error.status === 503) throw httpError(503, 'Guhwoo 暂时没有空闲渲染，请稍后重试')
           if (error.status === 402) throw error
@@ -257,12 +260,16 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
       return starting
     },
     async stop() {
-      if (starting) await starting.catch(() => {})
       if (stopping) return stopping
-      if (status === 'idle') throw httpError(409, '当前没有直播')
+      if (status === 'idle' && !starting) throw httpError(409, '当前没有直播')
       status = 'closing'
       emitState()
       stopping = (async () => {
+        if (starting) await starting.catch(() => {})
+        if (!handle) {
+          reset(true)
+          return { status: 'idle' }
+        }
         let attempt = 0
         while (true) {
           try {
