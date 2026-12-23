@@ -80,6 +80,30 @@ test('going live reveals the studio and stops lobby replays before the live vide
   assert.match(css, /body\.watch\s+#studio\s+\.stage\s+video\s*\{[^}]*pointer-events:\s*none/)
 })
 
+test('live studio shows a loading spinner until the picture plays, without a native play button', () => {
+  const html = fs.readFileSync(new URL('../watch.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+  const video = html.match(/<video id="video"[^>]*>/)?.[0] || ''
+  const studio = html.slice(html.indexOf('id="studio"'), html.indexOf('id="kick-dialog"'))
+  const play = script.slice(script.indexOf('function play('), script.indexOf('function formatDuration'))
+  const enter = script.slice(script.indexOf('function enterLiveStudio'), script.indexOf('function showLobby'))
+  const liveState = script.slice(script.indexOf("if (event.type === 'live.state')"), script.indexOf('function connect()'))
+  assert.equal(video.includes('autoplay'), false)
+  assert.match(studio, /id="live-loading"/)
+  assert.match(studio, /live-loading-spin/)
+  assert.match(css, /#live-loading\s*\{[^}]*position:\s*absolute/)
+  assert.match(css, /\.live-loading-spin\s*\{[^}]*animation:/)
+  assert.match(css, /#studio\s+\.stage\s+video::-webkit-media-controls-start-playback-button/)
+  assert.match(play, /showLiveLoading\(/)
+  assert.match(play, /hideLiveLoading\(/)
+  assert.match(play, /onPlaying\(\)\s*\{[\s\S]*hideLiveLoading\(/)
+  assert.match(enter, /showLiveLoading\(/)
+  assert.match(liveState, /showLiveLoading\(/)
+  assert.match(script, /function hideLiveLoading/)
+  assert.match(script, /session\.closed[\s\S]*hideLiveLoading\(/)
+})
+
 test('watch player keeps a full size from the room bar to the screen bottom before the picture loads', () => {
   const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
   const html = fs.readFileSync(new URL('../watch.html', import.meta.url), 'utf8')

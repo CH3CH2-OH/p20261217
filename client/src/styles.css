@@ -1008,6 +1008,34 @@ body.watch #studio .stage video {
   object-position: center top;
   pointer-events: none;
 }
+body.watch #studio .stage video::-webkit-media-controls-start-playback-button,
+body.watch #studio .stage video::-webkit-media-controls {
+  display: none !important;
+  -webkit-appearance: none;
+}
+#live-loading {
+  position: absolute;
+  z-index: 2;
+  top: var(--watch-room-bar, 72px);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  background: #37334D;
+  pointer-events: none;
+}
+.live-loading-spin {
+  width: 36px;
+  height: 36px;
+  border: 3px solid rgba(255, 255, 255, 0.28);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: live-loading-spin 0.8s linear infinite;
+}
+@keyframes live-loading-spin {
+  to { transform: rotate(360deg); }
+}
 body.watch #studio .ai-mark {
   position: absolute;
   z-index: 3;

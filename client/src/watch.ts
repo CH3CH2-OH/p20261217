@@ -34,6 +34,7 @@ const avatar = document.querySelector<HTMLImageElement>('#avatar')!
 const name = document.querySelector<HTMLElement>('#name')!
 const stage = document.querySelector<HTMLElement>('#stage')!
 const video = document.querySelector<HTMLVideoElement>('#video')!
+const liveLoading = document.querySelector<HTMLElement>('#live-loading')!
 const soundUnlock = unlockLiveSound(video, document)
 const lobby = document.querySelector<HTMLElement>('#lobby')!
 const nextStart = document.querySelector<HTMLElement>('#next-start')!
@@ -1083,12 +1084,27 @@ function openSound() {
 function keepLiveVideoInline(media: HTMLVideoElement) {
   media.playsInline = true
   media.controls = false
+  media.autoplay = false
+  media.removeAttribute('autoplay')
   media.setAttribute('playsinline', '')
   media.setAttribute('webkit-playsinline', '')
   media.setAttribute('x5-playsinline', '')
   media.setAttribute('x5-video-player-type', 'h5')
   media.setAttribute('x5-video-player-fullscreen', 'false')
   media.disableRemotePlayback = true
+}
+
+function pictureReady() {
+  return video.paused === false && video.readyState >= 2
+}
+
+function showLiveLoading() {
+  if (pictureReady()) return
+  liveLoading.hidden = false
+}
+
+function hideLiveLoading() {
+  liveLoading.hidden = true
 }
 
 function play(playbackUrl: string) {
@@ -1098,15 +1114,18 @@ function play(playbackUrl: string) {
   status.textContent = '正在等待画面'
   soundUnlock.disarm()
   keepLiveVideoInline(video)
+  showLiveLoading()
   void loadStreamPlayer().then(({ playPlatformStream }) => {
     if (!active || playingUrl !== playbackUrl) return
     const playback = playPlatformStream(video, playbackUrl, {
       onPlaying() {
+        hideLiveLoading()
         if (live) status.textContent = ''
         openSound()
       },
     })
     if (!playback.supported) {
+      hideLiveLoading()
       status.textContent = '当前浏览器不能播放平台转发的直播流'
       return
     }
@@ -1227,6 +1246,7 @@ function enterLiveStudio() {
   studio.hidden = false
   boot.hidden = true
   document.body.classList.remove('is-resting')
+  showLiveLoading()
 }
 
 function showLobby(body: { status?: string, aspectRatio?: string, hostName?: string, nextStart?: string | null, replayUrl?: string | null, exitUrl?: string | null, replays?: { url: string, startedAt?: string, title?: string, seconds?: number, kind?: string }[], records?: { startedAt: string, endedAt: string, seconds: number, viewers?: number, chats?: number }[] }) {
@@ -1242,6 +1262,8 @@ function showLobby(body: { status?: string, aspectRatio?: string, hostName?: str
   lobby.hidden = !resting
   studio.hidden = resting
   document.body.classList.toggle('is-resting', resting)
+  if (resting) hideLiveLoading()
+  else showLiveLoading()
   nextStart.textContent = formatNextLabel(body.nextStart)
   const items = body.records || []
   const latest = items[0]
@@ -1454,6 +1476,7 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
     stopPlayback = null
     soundUnlock.disarm()
     video.muted = true
+    hideLiveLoading()
     status.textContent = closedReason(event.reason)
     caption.hidden = true
     returnMine()
@@ -1480,6 +1503,8 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
       soundUnlock.disarm()
       video.muted = true
       status.textContent = event.status === 'starting' ? '正在开播' : ''
+      if (event.status === 'starting') showLiveLoading()
+      else hideLiveLoading()
     }
     refreshLobby()?.catch(() => {})
   }
