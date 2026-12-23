@@ -9,16 +9,18 @@ import { createApp } from './http.js'
 import { attachHub } from './hub.js'
 import { startRelay } from './relay.js'
 import { createFunloomLogin } from './funloomLogin.js'
+import { createAvatarStore } from './avatarStore.js'
 import { createFunloomShop } from './funloomShop.js'
 import { activeOverride, createBroadcastScheduler, currentPlan } from './broadcastSchedule.js'
 import { createRecordingCatalog } from './recordingCatalog.js'
-import { convertFinishedFlvs } from './recordMp4.js'
+import { convertFinishedFlvs, markFinishedRecordings } from './recordMp4.js'
 import { closeQueuedSessions, unlockLiveSessions } from './liveSessions.js'
 import { createReportStore } from './reportStore.js'
 import { createMuteStore } from './muteStore.js'
 import { createDanmakuPrefStore } from './danmakuPrefStore.js'
 import { shouldSaveLive } from './recordPolicy.js'
 import { createTencentModeratorFromStore } from './tencentModeration.js'
+import { createLiveStatus } from './liveStatus.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
@@ -32,7 +34,9 @@ const rtmpPort = Number(process.env.RTMP_PORT || 1935)
 const mediaHttpPort = Number(process.env.MEDIA_HTTP_PORT || 8000)
 const recordDir = path.join(root, 'data', 'recordings')
 const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'data', 'recordingChoices.json') })
+const liveStatus = createLiveStatus({ dataDir: path.join(root, 'data') })
 convertFinishedFlvs({ recordDir, catalog })
+markFinishedRecordings({ recordDir, catalog })
 const reports = createReportStore({ dataDir: path.join(root, 'data') })
 const mutes = createMuteStore({ dataDir: path.join(root, 'data') })
 const danmakuPrefs = createDanmakuPrefStore({ dataDir: path.join(root, 'data') })
@@ -103,12 +107,16 @@ roleTest.hostName = () => roleTest.currentHost || roleTestHostName
 const account = store.loadAccount()
 await closeQueuedSessions({ store, kind: 'official', apiKey: account.apiKey, closeSession: (apiKey, sessionId) => gateway.closeSession(apiKey, sessionId) })
 await closeQueuedSessions({ store, kind: 'roleTest', apiKey: account.testApiKey || account.apiKey, closeSession: (apiKey, sessionId) => gateway.closeSession(apiKey, sessionId) })
+liveStatus.clear()
 const allowedOrigins = (process.env.LIVE_ALLOWED_ORIGINS || 'http://localhost:5173').split(',').map((item) => item.trim()).filter(Boolean)
 let kickAccount = () => {}
+const avatars = createAvatarStore({ dir: path.join(root, 'data', 'avatars') })
 const funloomLogin = createFunloomLogin(store, {
   viewersFile: path.join(root, 'data', 'viewers.json'),
   onReplaced: (id) => kickAccount(id),
+  avatarStore: avatars,
 })
+await funloomLogin.localizeSavedAvatars()
 let broadcastGift = () => {}
 let addContribution = () => {}
 const shop = createFunloomShop(store, funloomLogin, {
@@ -138,6 +146,18 @@ let broadcastStartedAt = 0
 room.subscribe((event) => {
   if (event.type === 'session.closed') store.holdLiveAfterLimit(event.reason)
   if (event.type !== 'live.state') return
+  if (store.liveSource() !== 'tools') {
+    if (event.status === 'starting' || event.status === 'live') {
+      liveStatus.save({
+        status: event.status,
+        hostName: store.publicGuhwoo().hostName || '',
+        stage: event.stage || '',
+        stages: event.stages || [],
+      })
+    } else if (event.status === 'idle') {
+      liveStatus.clear()
+    }
+  }
   if (event.status === 'live' && !broadcastOpen) {
     broadcastOpen = true
     broadcastStartedAt = Date.now()
@@ -153,6 +173,7 @@ room.subscribe((event) => {
     const roleId = store.liveSource() === 'tools' ? '' : store.activeRoleId()
     catalog.archiveFinished({ streamKey, roleId, since: broadcastStartedAt })
     convertFinishedFlvs({ recordDir, catalog })
+    markFinishedRecordings({ recordDir, catalog })
     broadcastStartedAt = 0
   }
 })
@@ -174,6 +195,7 @@ const server = createApp({
     testStreamName: () => store.loadAccount().testStreamKey,
   },
   funloomLogin,
+  avatars,
   shop,
   scheduler,
   onScheduleSaved: () => {
@@ -190,6 +212,7 @@ const server = createApp({
     roleTest,
     closeSession: (apiKey, sessionId) => gateway.closeSession(apiKey, sessionId),
   }),
+  liveStatus,
 })
 const moderator = createTencentModeratorFromStore(store)
 const hub = attachHub(server, {

@@ -26,7 +26,7 @@ function safeAvatar(raw, apiBaseUrl) {
   }
 }
 
-export function createFunloomLogin(store, { createClient = createFunloomServerClient, viewersFile = '', onReplaced = () => {} } = {}) {
+export function createFunloomLogin(store, { createClient = createFunloomServerClient, viewersFile = '', onReplaced = () => {}, avatarStore = null } = {}) {
   const viewers = new Map(Object.entries(viewersFile ? readJson(viewersFile, {}) : {}))
   function persist() {
     if (viewersFile) writeJsonAtomic(viewersFile, Object.fromEntries(viewers))
@@ -34,6 +34,22 @@ export function createFunloomLogin(store, { createClient = createFunloomServerCl
   function remember(chatToken, profile) {
     viewers.set(chatToken, profile)
     persist()
+  }
+  async function localizeAvatar(raw) {
+    const value = String(raw || '')
+    if (!value || !avatarStore) return value
+    return avatarStore.localize(value)
+  }
+  async function localizeSavedAvatars() {
+    if (!avatarStore) return
+    let changed = false
+    for (const profile of viewers.values()) {
+      const next = await localizeAvatar(profile?.avatarUrl)
+      if (next === (profile?.avatarUrl || '')) continue
+      profile.avatarUrl = next
+      changed = true
+    }
+    if (changed) persist()
   }
   function forgetUser(id) {
     let changed = false
@@ -92,7 +108,7 @@ export function createFunloomLogin(store, { createClient = createFunloomServerCl
         try {
           const profile = await client.auth.getUserProfile(binding.profileAccessToken)
           nickname = String(profile?.nickname || '')
-          avatarUrl = safeAvatar(profile?.avatarUrl, value.apiBaseUrl)
+          avatarUrl = await localizeAvatar(safeAvatar(profile?.avatarUrl, value.apiBaseUrl))
         } catch {
           nickname = ''
           avatarUrl = ''
@@ -104,6 +120,7 @@ export function createFunloomLogin(store, { createClient = createFunloomServerCl
       onReplaced(id)
       return { id, nickname, avatarUrl, chatToken }
     },
+    localizeSavedAvatars,
     viewer(chatToken) {
       return viewers.get(String(chatToken || '')) || null
     },

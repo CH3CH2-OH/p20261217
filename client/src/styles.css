@@ -617,11 +617,6 @@ button.replay-thumb {
   padding: 6px 10px;
   white-space: nowrap;
 }
-.schedule-plan { margin-top: 16px; }
-.schedule-table { width: 100%; border-collapse: collapse; }
-.schedule-table th, .schedule-table td { text-align: left; padding: 4px 8px 4px 0; vertical-align: middle; }
-.schedule-table input { width: 100%; margin-top: 0; }
-#add-slot { margin-top: 8px; }
 #replay-list {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -952,6 +947,18 @@ body.watch #studio .stage video {
   max-height: none;
   object-fit: cover;
   object-position: center top;
+}
+body.watch #studio .ai-mark {
+  position: absolute;
+  z-index: 3;
+  top: calc(var(--watch-room-bar) + 8px);
+  left: 12px;
+  margin: 0;
+  color: white;
+  font-size: 12px;
+  line-height: 1.2;
+  pointer-events: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 :is(body.watch, .watch-embed) .room-bar {
   position: relative;

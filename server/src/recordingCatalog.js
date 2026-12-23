@@ -29,18 +29,19 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
   const root = path.resolve(recordDir)
 
   function choices() {
-    const value = readJson(choicesFile, { shown: [], titles: {} })
+    const value = readJson(choicesFile, { shown: [], titles: {}, marked: [] })
     const shown = new Set(Array.isArray(value.shown) ? value.shown.filter((item) => typeof item === 'string') : [])
     const titles = value.titles && typeof value.titles === 'object' ? value.titles : {}
-    return { shown, titles }
+    const marked = new Set(Array.isArray(value.marked) ? value.marked.filter((item) => typeof item === 'string') : [])
+    return { shown, titles, marked }
   }
 
-  function saveChoices(shown, titles) {
+  function saveChoices(shown, titles, marked = choices().marked) {
     const clean = {}
     for (const [id, title] of Object.entries(titles || {})) {
       if (typeof title === 'string' && title) clean[id] = title
     }
-    writeJsonAtomic(choicesFile, { shown: [...shown], titles: clean })
+    writeJsonAtomic(choicesFile, { shown: [...shown], titles: clean, marked: [...marked] })
   }
 
   function roleIndexPath(roleId) {
@@ -241,7 +242,7 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       const saved = choices()
       if (shown) saved.shown.add(id)
       else saved.shown.delete(id)
-      saveChoices(saved.shown, saved.titles)
+      saveChoices(saved.shown, saved.titles, saved.marked)
       return this.list()
     },
     setTitle(id, title) {
@@ -258,7 +259,7 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       const saved = choices()
       if (value) saved.titles[id] = value
       else delete saved.titles[id]
-      saveChoices(saved.shown, saved.titles)
+      saveChoices(saved.shown, saved.titles, saved.marked)
       return this.list()
     },
     remove(id) {
@@ -280,7 +281,8 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       const saved = choices()
       saved.shown.delete(id)
       delete saved.titles[id]
-      saveChoices(saved.shown, saved.titles)
+      saved.marked.delete(id)
+      saveChoices(saved.shown, saved.titles, saved.marked)
       return this.list()
     },
     fileForPublic(id, roleId) {
@@ -323,8 +325,29 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
         saved.titles[toId] = saved.titles[fromId]
         delete saved.titles[fromId]
       }
-      saveChoices(saved.shown, saved.titles)
+      if (saved.marked.has(fromId)) {
+        saved.marked.delete(fromId)
+        saved.marked.add(toId)
+      }
+      saveChoices(saved.shown, saved.titles, saved.marked)
       return this.list()
+    },
+    hasAiMark(id) {
+      const parts = roleParts(id)
+      if (parts) return readRoleIndex(parts.roleId)[parts.name]?.aiMark === true
+      return choices().marked.has(id)
+    },
+    setAiMark(id) {
+      const parts = roleParts(id)
+      if (parts) {
+        const items = readRoleIndex(parts.roleId)
+        items[parts.name] = { ...(items[parts.name] || {}), aiMark: true, source: items[parts.name]?.source === 'upload' ? 'upload' : 'record' }
+        writeRoleIndex(parts.roleId, items)
+        return
+      }
+      const saved = choices()
+      saved.marked.add(id)
+      saveChoices(saved.shown, saved.titles, saved.marked)
     },
     upload(roleId, { filename, bytes }) {
       const ext = path.extname(String(filename || '')).slice(1).toLowerCase()

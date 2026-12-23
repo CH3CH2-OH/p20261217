@@ -320,6 +320,28 @@ test('basic settings hold official and test guhwoo keys', () => {
   assert.equal(tools.includes('name="apiKey"'), false)
 })
 
+test('basic settings drop legacy auto schedule and keep guhwoo keys', () => {
+  const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const basic = admin.slice(admin.indexOf('id="panel-basic"'), admin.indexOf('id="panel-tools"'))
+  assert.equal(basic.includes('自动开关播'), false)
+  assert.equal(basic.includes('开播时间安排表'), false)
+  assert.equal(basic.includes('name="enabled"'), false)
+  assert.equal(basic.includes('name="startTime"'), false)
+  assert.equal(basic.includes('name="endTime"'), false)
+  assert.equal(basic.includes('id="schedule-rows"'), false)
+  assert.equal(basic.includes('id="add-slot"'), false)
+  assert.equal(basic.includes('id="schedule-state"'), false)
+  assert.match(basic, /name="officialApiKey"/)
+  assert.match(basic, /name="testApiKey"/)
+  assert.match(basic, /name="replayUrl"/)
+  assert.match(basic, /name="exitUrl"/)
+  assert.match(script, /enabled:\s*false/)
+  assert.match(script, /slots:\s*\[\]/)
+  assert.equal(script.includes('collectSlots'), false)
+  assert.equal(script.includes('renderScheduleRows'), false)
+})
+
 test('admin phone scales a 420px watch room and hides gifts and recharge like the watch page', () => {
   const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
   assert.match(css, /\.watch-embed-canvas\s*\{[^}]*width:\s*420px/)
@@ -710,6 +732,15 @@ test('clicking room start shows SDK stages like the role test', () => {
   assert.match(script, /正在开播/)
 })
 
+test('admin room panel reads the live snapshot as soon as the page opens', () => {
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const boot = script.slice(script.lastIndexOf("showConfig('roles')"))
+  assert.match(boot, /refreshLive\(\)/)
+  assert.equal(boot.indexOf('refreshLive()') < boot.indexOf('load()'), true)
+  assert.match(script, /state\.hostName/)
+  assert.match(script, /liveHostName = state\.hostName \|\| publicLive\.hostName/)
+})
+
 test('off-air mp4 replays do not preload the whole file before play', () => {
   const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
   const lobby = script.slice(script.indexOf('function showLobby'), script.indexOf('let lobbyRequest'))
@@ -847,6 +878,24 @@ test('the loading page auto-logs in before checking whether the room is live', (
   assert.match(script, /redirectUri: `\$\{location\.origin\}\/dlm`/)
 })
 
+test('live room and replay videos show a fixed AI generated mark', () => {
+  const html = fs.readFileSync(new URL('../watch.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+  const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const studio = html.slice(html.indexOf('id="studio"'), html.indexOf('src="/src/watch.ts"'))
+  const lobby = script.slice(script.indexOf('function showLobby'), script.indexOf('let lobbyRequest'))
+  const roleTest = admin.slice(admin.indexOf('id="rt-studio"'), admin.indexOf('id="rt-caption"'))
+  assert.match(studio, /class="ai-mark"[^>]*>AI生成</)
+  assert.equal(lobby.includes('ai-mark'), false)
+  assert.equal(lobby.includes('AI生成'), false)
+  assert.equal(roleTest.includes('AI生成'), false)
+  assert.match(css, /body\.watch\s+#studio\s+\.ai-mark\s*\{[^}]*top:\s*calc\(var\(--watch-room-bar\)\s*\+\s*8px\)/)
+  assert.match(css, /body\.watch\s+#studio\s+\.ai-mark\s*\{[^}]*left:\s*12px/)
+  assert.match(css, /body\.watch\s+#studio\s+\.ai-mark\s*\{[^}]*color:\s*(?:white|#fff)/)
+  assert.match(css, /body\.watch\s+#studio\s+\.ai-mark\s*\{[^}]*font-size:\s*12px/)
+})
+
 test('watch waits for a login account before judging live, and the live-room back mark opens the loading page', () => {
   const html = fs.readFileSync(new URL('../watch.html', import.meta.url), 'utf8')
   const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
@@ -856,6 +905,7 @@ test('watch waits for a login account before judging live, and the live-room bac
   const liveAt = boot.indexOf('refreshLobby')
   assert.equal(loginAt >= 0 && liveAt > loginAt, true)
   assert.match(script, /\/dlm\?funloom=1/)
+  assert.match(script, /\/api\/funloom\/me/)
   const roomBack = script.slice(script.indexOf("roomBack.addEventListener('click'"), script.indexOf("lobbyBack.addEventListener('click'") + 80)
   assert.match(script, /roomBack\.addEventListener\('click'[\s\S]*\/dlm\?funloom=1/)
   const bar = html.slice(html.indexOf('class="room-bar"'), html.indexOf('id="gate"'))

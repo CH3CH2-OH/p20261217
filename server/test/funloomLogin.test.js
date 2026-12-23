@@ -21,6 +21,20 @@ function savedStore() {
   return store
 }
 
+function localAvatars() {
+  return {
+    async localize(url) {
+      const value = String(url || '')
+      if (!value) return ''
+      if (value.startsWith('/media/avatars/')) return value
+      return '/media/avatars/' + Buffer.from(value).toString('hex').slice(0, 64).padEnd(64, 'a') + '.png'
+    },
+    fileForPublic() {
+      return null
+    },
+  }
+}
+
 test('login config exposes browser fields and hides the secret', () => {
   const login = createFunloomLogin(savedStore(), { createClient() { throw new Error('unused') } })
   const config = login.config()
@@ -35,6 +49,7 @@ test('login config exposes browser fields and hides the secret', () => {
 
 test('exchange returns the Funloom nickname and avatar', async () => {
   const login = createFunloomLogin(savedStore(), {
+    avatarStore: localAvatars(),
     createClient(options) {
       assert.equal(options.appSecret, 'fls_secretvalue')
       return {
@@ -52,8 +67,9 @@ test('exchange returns the Funloom nickname and avatar', async () => {
   const profile = await login.exchange({ code: 'auth-code', externalUserId: 'viewer-abcdef12' })
   assert.equal(profile.id, 'user-1')
   assert.equal(profile.nickname, '小明')
-  assert.equal(profile.avatarUrl, 'http://neo.kurangames.cn/files/a.png')
+  assert.match(profile.avatarUrl, /^\/media\/avatars\/[a-f0-9]{64}\.png$/)
   assert.equal(login.viewer(profile.chatToken).nickname, '小明')
+  assert.equal(login.viewer(profile.chatToken).avatarUrl, profile.avatarUrl)
   assert.equal(login.viewer('other'), null)
 })
 
@@ -101,6 +117,7 @@ test('exchange reports an invalid Funloom code', async () => {
 test('login route returns the profile and not the secret', async () => {
   const store = savedStore()
   const login = createFunloomLogin(store, {
+    avatarStore: localAvatars(),
     createClient() {
       return {
         auth: {
@@ -132,13 +149,14 @@ test('login route returns the profile and not the secret', async () => {
   })
   const body = await profile.json()
   assert.equal(body.nickname, '小明')
-  assert.equal(body.avatarUrl, 'https://cdn.example/a.png')
+  assert.match(body.avatarUrl, /^\/media\/avatars\/[a-f0-9]{64}\.png$/)
   assert.equal(typeof body.chatToken, 'string')
   assert.equal(JSON.stringify(body).includes('fls_secretvalue'), false)
 })
 
 test('a saved chat token can read the login account', async () => {
   const login = createFunloomLogin(savedStore(), {
+    avatarStore: localAvatars(),
     createClient() {
       return {
         auth: {
@@ -165,5 +183,23 @@ test('a saved chat token can read the login account', async () => {
   assert.equal(missing.status, 401)
   const me = await fetch(base + '/api/funloom/me', { headers: { 'x-chat-token': exchanged.chatToken } })
   assert.equal(me.status, 200)
-  assert.deepEqual(await me.json(), { id: 'user-1', nickname: '小明', avatarUrl: 'http://neo.kurangames.cn/files/a.png' })
+  const meBody = await me.json()
+  assert.equal(meBody.id, 'user-1')
+  assert.equal(meBody.nickname, '小明')
+  assert.match(meBody.avatarUrl, /^\/media\/avatars\/[a-f0-9]{64}\.png$/)
 })
+
+test('saved remote avatars are localized before they are shown again', async () => {
+  const viewersFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'viewers-')), 'viewers.json')
+  fs.writeFileSync(viewersFile, JSON.stringify({
+    'token-1': { id: 'user-1', nickname: '小明', avatarUrl: 'http://neo.kurangames.cn/files/a.png' },
+  }))
+  const login = createFunloomLogin(savedStore(), {
+    viewersFile,
+    avatarStore: localAvatars(),
+    createClient() { throw new Error('unused') },
+  })
+  await login.localizeSavedAvatars()
+  assert.match(login.viewer('token-1').avatarUrl, /^\/media\/avatars\/[a-f0-9]{64}\.png$/)
+})
+

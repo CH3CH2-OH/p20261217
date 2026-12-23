@@ -311,22 +311,6 @@
       <div id="panel-basic" role="tabpanel" hidden>
       <form id="basic">
         <h2>基础</h2>
-        <label>自动开关播 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">打开后大约每 15 秒检查一次。安排表里有日期时，只在那些日期的开播时间到关播时间之间自动开播，到点结束。安排表为空时，仍按下面的每天时间。使用这台服务器的本地时间。结束时间早于开始时间表示跨过午夜。开启期间如果手动关播，下一次检查仍会再次开播。关闭后不再自动操作。</span></span>
-          <input name="enabled" type="checkbox" />
-        </label>
-        <label>开播时间 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">每天到达这个时间后，如果还没开播，就自动开播。</span></span> <input name="startTime" type="time" required /></label>
-        <label>关播时间 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">每天到达这个时间后，自动结束正在进行的直播。这个时间点本身不再开播。安排表里有日期时，以安排表为准。</span></span> <input name="endTime" type="time" required /></label>
-        <div class="schedule-plan">
-          <h2>开播时间安排表 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">每一行是某一天的开播时段。打开自动开关播后，到了这一天就在开播时间和关播时间之间自动开播、关播。观众页显示最近一次尚未开始的时间，格式是 yyyy/mm/dd hh:mm。</span></span></h2>
-          <table class="schedule-table">
-            <thead>
-              <tr><th>开播日期</th><th>开播时间</th><th>关播时间</th><th></th></tr>
-            </thead>
-            <tbody id="schedule-rows"></tbody>
-          </table>
-          <p class="mask" id="schedule-empty">还没有安排日期</p>
-          <button type="button" id="add-slot">添加日期</button>
-        </div>
         <label>回放地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">停播时在观众页预览的视频，必须是 https。留空则不显示回放预览。</span></span> <input name="replayUrl" type="url" placeholder="留空则不显示回放预览" /></label>
         <label>返回地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">以 http:// 或 https:// 开头。观众页左上角返回会进入加载判断直播界面。</span></span> <input name="exitUrl" type="url" placeholder="可留空" /></label>
         <label>虚拟在线人数 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">加在真实观众人数上，显示在观众页右上角。榜单里会用随机昵称和头像补上这些观众，最多列出 20 个。0 表示不增加。最多 1000000。</span></span> <input name="virtualOnline" type="number" min="0" max="1000000" step="1" value="0" required /></label>
@@ -337,7 +321,6 @@
         <label>Guhwoo 正式 key <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">正式开播、排期开播和 Tools 测试使用这把密钥。已保存时留空表示不修改。</span></span> <input name="officialApiKey" type="password" autocomplete="off" placeholder="已保存时留空表示不修改" /></label>
         <p class="mask" id="test-key-mask">尚未保存测试 key</p>
         <label>Guhwoo 测试 key <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">只用于角色卡直播测试。已保存时留空表示不修改。</span></span> <input name="testApiKey" type="password" autocomplete="off" placeholder="已保存时留空表示不修改" /></label>
-        <p class="mask" id="schedule-state"></p>
         <button type="button" id="unlock-lives">解锁所有直播</button>
         <button type="submit">保存基础设置</button>
       </form>

@@ -42,3 +42,32 @@ test('dlm path serves the loading page html', async () => {
   assert.equal(await response.text(), '<p>loading</p>')
   server.close()
 })
+
+test('downloaded avatars are served from the live origin', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const dir = path.join(root, 'avatars')
+  fs.mkdirSync(dir)
+  const name = `${'a'.repeat(64)}.png`
+  fs.writeFileSync(path.join(dir, name), 'png-bytes')
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const server = createApp({
+    store,
+    adminToken: 'secret',
+    allowedOrigins: [],
+    room: createLiveRoom({ openSession: async () => { throw new Error('unused') } }),
+    voices: async () => [],
+    avatars: {
+      fileForPublic(id) {
+        return id === name ? path.join(dir, name) : null
+      },
+    },
+  })
+  const base = await listen(server)
+  const response = await fetch(base + '/media/avatars/' + name)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('content-type'), 'image/png')
+  assert.equal(await response.text(), 'png-bytes')
+  const missing = await fetch(base + '/media/avatars/' + 'b'.repeat(64) + '.png')
+  assert.equal(missing.status, 404)
+  server.close()
+})

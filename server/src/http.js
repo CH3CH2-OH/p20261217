@@ -3,6 +3,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { activeOverride, currentPlan, formatNextStart, isInsideSchedule, nextBroadcastStart, overrideConflicts, parseDateTime } from './broadcastSchedule.js'
 import { isAllowedOrigin } from './origins.js'
+import { burnAiMark } from './recordMp4.js'
 
 function send(res, status, body) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
@@ -190,7 +191,7 @@ function presentSchedule(store, scheduler) {
   }
 }
 
-export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null }) {
+export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null }) {
   let roleTestLock = Promise.resolve()
   function withRoleTestLock(task) {
     const run = roleTestLock.then(task, task)
@@ -226,6 +227,16 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
         const file = catalog?.fileForPublic(id, store.activeRoleId?.() || '')
         if (!file) return send(res, 404, { error: 'not found' })
         sendRecording(req, res, file)
+        return
+      }
+      const avatarPrefix = '/media/avatars/'
+      if (avatars && req.method === 'GET' && url.pathname.startsWith(avatarPrefix)) {
+        const file = avatars.fileForPublic(decodeURIComponent(url.pathname.slice(avatarPrefix.length)))
+        if (!file) return send(res, 404, { error: 'not found' })
+        const ext = path.extname(file).toLowerCase()
+        const type = ext === '.jpg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : 'image/png'
+        res.writeHead(200, { 'content-type': type, 'cache-control': 'public, max-age=3600' })
+        fs.createReadStream(file).pipe(res)
         return
       }
       if (req.method === 'GET' && url.pathname === '/media/live.flv') {
@@ -416,7 +427,20 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
         return send(res, 200, presentLive(store, room, catalog))
       }
       if (req.method === 'GET' && url.pathname === '/api/admin/live') {
-        return send(res, 200, { ...(await room.adminState()), source: store.liveSource?.() === 'tools' ? 'tools' : 'role' })
+        const source = store.liveSource?.() === 'tools' ? 'tools' : 'role'
+        const state = await room.adminState()
+        const snapshot = source === 'role' ? liveStatus?.read?.() : null
+        if (snapshot) {
+          return send(res, 200, {
+            ...state,
+            status: snapshot.status,
+            hostName: snapshot.hostName,
+            stage: snapshot.stage,
+            stages: snapshot.stages,
+            source,
+          })
+        }
+        return send(res, 200, { ...state, source })
       }
       if (req.method === 'GET' && url.pathname === '/api/admin/funloom') return send(res, 200, store.adminFunloom())
       if (req.method === 'PUT' && url.pathname === '/api/admin/funloom') {
@@ -477,7 +501,18 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
           let filename = rawName
           try { filename = decodeURIComponent(rawName) } catch { filename = rawName }
           const bytes = await readRaw(req, 200 * 1024 * 1024)
-          catalog.upload(roleId, { filename, bytes })
+          const saved = catalog.upload(roleId, { filename, bytes })
+          if (saved?.id) {
+            const full = catalog.fileForAdmin(saved.id)
+            if (full && burnAiMark(full)) {
+              const mp4Id = saved.id.replace(/\.[^.]+$/, '.mp4')
+              if (mp4Id !== saved.id) {
+                catalog.replaceId(saved.id, mp4Id)
+                try { fs.rmSync(full, { force: true }) } catch { /* 原文件删不掉时清单仍指向已烧好的 mp4 */ }
+              }
+              catalog.setAiMark(mp4Id)
+            }
+          }
           return send(res, 200, { recordings: catalog.listRole(roleId) })
         }
       }

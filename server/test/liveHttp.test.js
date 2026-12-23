@@ -8,6 +8,7 @@ import { createConfigStore } from '../src/configStore.js'
 import { createLiveRoom } from '../src/liveRoom.js'
 import { createApp, listen } from '../src/http.js'
 import { attachHub, audienceSnapshot, visibleDanmaku } from '../src/hub.js'
+import { createLiveStatus } from '../src/liveStatus.js'
 
 async function start(viewer = () => null, extra = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
@@ -1144,4 +1145,110 @@ test('role test chat stays off the viewer moderation hook', () => {
   const roleChat = http.slice(http.indexOf('/api/admin/role-test/chat'), http.indexOf('/api/funloom'))
   assert.match(index, /moderateChat:/)
   assert.equal(roleChat.includes('moderateChat'), false)
+})
+
+test('official live writes a status snapshot that another admin read can see, then deletes it', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const dataDir = path.join(root, 'data')
+  const store = createConfigStore({
+    dataDir,
+    projectRoot: root,
+    now: () => new Date('2026-12-21T05:43:00Z'),
+  })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret', hostName: '正式主播', image: 'https://example.com/role.png', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10',
+  })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, { hostName: '正式主播', image: 'https://example.com/role.png', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true })
+  const liveStatus = createLiveStatus({ dataDir })
+  const room = createLiveRoom({
+    openSession: async (config) => {
+      config.onProgress?.('正在创建会话')
+      config.onEvent?.({ type: 'session.ready' })
+      return { sessionId: 'sess', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {} }
+    },
+  })
+  room.subscribe((event) => {
+    if (event.type !== 'live.state' || store.liveSource() === 'tools') return
+    if (event.status === 'starting' || event.status === 'live') {
+      liveStatus.save({
+        status: event.status,
+        hostName: '正式主播',
+        stage: event.stage || '',
+        stages: event.stages || [],
+      })
+      return
+    }
+    if (event.status === 'idle') liveStatus.clear()
+  })
+  const server = createApp({
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], liveStatus,
+  })
+  const base = await listen(server)
+  try {
+    const started = await fetch(base + '/api/admin/temp-live', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source: 'role', roleId, startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
+    })
+    assert.equal(started.status, 200)
+    const live = await fetch(base + '/api/admin/live').then((response) => response.json())
+    assert.equal(live.status, 'live')
+    assert.equal(live.hostName, '正式主播')
+    assert.equal((live.stages || []).some((item) => item.text === '正在创建会话'), true)
+    assert.equal(fs.existsSync(path.join(dataDir, 'liveStatus.json')), true)
+    const stopped = await fetch(base + '/api/live', { method: 'DELETE' })
+    assert.equal(stopped.status, 200)
+    const idle = await fetch(base + '/api/admin/live').then((response) => response.json())
+    assert.equal(idle.status, 'idle')
+    assert.equal(fs.existsSync(path.join(dataDir, 'liveStatus.json')), false)
+  } finally {
+    server.close()
+  }
+})
+
+test('tools live does not write the official status snapshot', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const dataDir = path.join(root, 'data')
+  const store = createConfigStore({
+    dataDir,
+    projectRoot: root,
+    now: () => new Date('2026-12-21T05:43:00Z'),
+  })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret', testApiKey: 'gw_test_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_test_secret', hostName: '测试主播', image: 'https://example.com/tools.png', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10',
+  })
+  const liveStatus = createLiveStatus({ dataDir })
+  const room = createLiveRoom({
+    openSession: async (config) => {
+      config.onEvent?.({ type: 'session.ready' })
+      return { sessionId: 'sess-tools', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {} }
+    },
+  })
+  room.subscribe((event) => {
+    if (event.type !== 'live.state' || store.liveSource() === 'tools') return
+    if (event.status === 'starting' || event.status === 'live') {
+      liveStatus.save({ status: event.status, hostName: '测试主播', stage: event.stage || '', stages: event.stages || [] })
+      return
+    }
+    if (event.status === 'idle') liveStatus.clear()
+  })
+  const server = createApp({
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], liveStatus,
+  })
+  const base = await listen(server)
+  try {
+    const started = await fetch(base + '/api/admin/temp-live', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
+    })
+    assert.equal(started.status, 200)
+    assert.equal(fs.existsSync(path.join(dataDir, 'liveStatus.json')), false)
+  } finally {
+    await fetch(base + '/api/live', { method: 'DELETE' }).catch(() => {})
+    server.close()
+  }
 })

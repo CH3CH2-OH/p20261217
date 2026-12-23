@@ -1077,3 +1077,32 @@ test('tms cannot enable without secret id, secret key and biz type', () => {
   assert.equal(store.tmsReady(), false)
   assert.equal(store.loadTms().secretKey, 'tencent-secret-key')
 })
+
+test('starting the store clears legacy auto schedule slots', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const dataDir = path.join(root, 'data')
+  fs.mkdirSync(dataDir, { recursive: true })
+  fs.writeFileSync(path.join(dataDir, 'schedule.json'), JSON.stringify({
+    enabled: true,
+    startTime: '09:00',
+    endTime: '22:00',
+    replayUrl: 'https://example.com/replay.mp4',
+    exitUrl: 'https://example.com/home',
+    saveVideo: true,
+    slots: [{ date: '2026-12-19', startTime: '02:01', endTime: '20:10' }],
+    virtualOnline: 3,
+    timezone: 'Asia/Shanghai',
+    plans: [],
+  }))
+  const store = createConfigStore({ dataDir, projectRoot: root })
+  const schedule = store.loadSchedule()
+  assert.equal(schedule.enabled, false)
+  assert.deepEqual(schedule.slots, [])
+  assert.equal(schedule.replayUrl, 'https://example.com/replay.mp4')
+  assert.equal(schedule.exitUrl, 'https://example.com/home')
+  assert.equal(schedule.saveVideo, true)
+  assert.equal(schedule.virtualOnline, 3)
+  const stored = JSON.parse(fs.readFileSync(path.join(dataDir, 'schedule.json'), 'utf8'))
+  assert.equal(stored.enabled, false)
+  assert.deepEqual(stored.slots, [])
+})

@@ -12,7 +12,6 @@ const tmsForm = document.querySelector<HTMLFormElement>('#tms')!
 const tmsSecretMask = document.querySelector<HTMLElement>('#tms-secret-mask')!
 const funloomForm = document.querySelector<HTMLFormElement>('#funloom')!
 const guhwooForm = document.querySelector<HTMLFormElement>('#guhwoo')!
-const scheduleState = document.querySelector<HTMLElement>('#schedule-state')!
 const tabRoles = document.querySelector<HTMLButtonElement>('#tab-roles')!
 const tabRoom = document.querySelector<HTMLButtonElement>('#tab-room')!
 const tabBasic = document.querySelector<HTMLButtonElement>('#tab-basic')!
@@ -536,13 +535,6 @@ function showNote(message: string) {
   showToast(message, true)
 }
 
-function showSchedule(schedule: { enabled?: boolean, active?: boolean, lastError?: string | null }) {
-  const state = schedule.enabled
-    ? (schedule.active ? '当前处于开播时段' : '当前不在开播时段')
-    : '自动开关播未开启'
-  scheduleState.textContent = schedule.lastError ? `${state}。上次自动操作失败：${schedule.lastError}` : state
-}
-
 function fill(form: HTMLFormElement, values: Record<string, string>) {
   for (const [key, value] of Object.entries(values)) {
     const field = form.elements.namedItem(key)
@@ -595,20 +587,15 @@ async function load() {
   roomSchedule = schedule
   renderLibrary(videos.groups || [])
   fill(basicForm, {
-    startTime: schedule.startTime || '09:00',
-    endTime: schedule.endTime || '22:00',
     replayUrl: schedule.replayUrl || '',
     exitUrl: schedule.exitUrl || '',
     virtualOnline: String(schedule.virtualOnline || 0),
   })
-  ;(basicForm.elements.namedItem('enabled') as HTMLInputElement).checked = Boolean(schedule.enabled)
   ;(basicForm.elements.namedItem('saveVideo') as HTMLInputElement).checked = Boolean(schedule.saveVideo)
   ;(basicForm.elements.namedItem('officialApiKey') as HTMLInputElement).value = ''
   ;(basicForm.elements.namedItem('testApiKey') as HTMLInputElement).value = ''
   showAccountKeys(keys)
   showTms(tms)
-  renderScheduleRows(schedule.slots || [])
-  showSchedule(schedule)
   fill(funloomForm, {
     appId: funloom.appId || '',
     apiBaseUrl: funloom.apiBaseUrl || '',
@@ -646,64 +633,11 @@ roleVoicePresetInput().addEventListener('change', () => {
   if (roleVoicePresetInput().value) roleVoiceInput().value = roleVoicePresetInput().value
 })
 
-const scheduleRows = document.querySelector<HTMLTableSectionElement>('#schedule-rows')!
-const scheduleEmpty = document.querySelector<HTMLElement>('#schedule-empty')!
-
-function renderScheduleRows(slots: { date: string, startTime: string, endTime: string }[]) {
-  scheduleRows.replaceChildren()
-  for (const slot of slots) addSlotRow(slot)
-  scheduleEmpty.hidden = slots.length > 0
-}
-
-function addSlotRow(slot: { date?: string, startTime?: string, endTime?: string } = {}) {
-  const row = document.createElement('tr')
-  const date = document.createElement('input')
-  date.type = 'date'
-  date.dataset.field = 'date'
-  date.required = true
-  date.value = slot.date || ''
-  const start = document.createElement('input')
-  start.type = 'time'
-  start.dataset.field = 'start'
-  start.required = true
-  start.value = slot.startTime || (basicForm.elements.namedItem('startTime') as HTMLInputElement).value || '09:00'
-  const end = document.createElement('input')
-  end.type = 'time'
-  end.dataset.field = 'end'
-  end.required = true
-  end.value = slot.endTime || (basicForm.elements.namedItem('endTime') as HTMLInputElement).value || '22:00'
-  const remove = document.createElement('button')
-  remove.type = 'button'
-  remove.textContent = '删除'
-  remove.addEventListener('click', () => {
-    row.remove()
-    scheduleEmpty.hidden = scheduleRows.rows.length > 0
-  })
-  for (const field of [date, start, end, remove]) {
-    const cell = document.createElement('td')
-    cell.append(field)
-    row.append(cell)
-  }
-  scheduleRows.append(row)
-  scheduleEmpty.hidden = true
-}
-
-function collectSlots() {
-  return [...scheduleRows.rows].map((row) => ({
-    date: (row.querySelector('[data-field="date"]') as HTMLInputElement).value,
-    startTime: (row.querySelector('[data-field="start"]') as HTMLInputElement).value,
-    endTime: (row.querySelector('[data-field="end"]') as HTMLInputElement).value,
-  }))
-}
-
-document.querySelector<HTMLButtonElement>('#add-slot')!.addEventListener('click', () => addSlotRow())
-
 document.querySelector<HTMLButtonElement>('#unlock-lives')!.addEventListener('click', async () => {
   try {
     const result = await client().unlockLives()
     if (result.schedule) {
       roomSchedule = result.schedule
-      showSchedule(result.schedule)
     }
     const leftover = [...(result.remaining?.official || []), ...(result.remaining?.roleTest || [])]
     if (leftover.length) showError(new Error('还有会话没有关掉，请稍后再试'))
@@ -719,18 +653,16 @@ basicForm.addEventListener('submit', async (event) => {
   const data = new FormData(basicForm)
   try {
     const saved = await client().saveSchedule({
-      enabled: (basicForm.elements.namedItem('enabled') as HTMLInputElement).checked,
-      startTime: String(data.get('startTime') || ''),
-      endTime: String(data.get('endTime') || ''),
+      enabled: false,
+      startTime: roomSchedule?.startTime || '09:00',
+      endTime: roomSchedule?.endTime || '22:00',
       replayUrl: String(data.get('replayUrl') || ''),
       exitUrl: String(data.get('exitUrl') || ''),
       saveVideo: (basicForm.elements.namedItem('saveVideo') as HTMLInputElement).checked,
-      slots: collectSlots(),
+      slots: [],
       virtualOnline: Number(data.get('virtualOnline') || 0),
     })
     roomSchedule = saved
-    renderScheduleRows(saved.slots || [])
-    showSchedule(saved)
     paintRoomLive()
     const keys = await client().saveAccountKeys({
       apiKey: String(data.get('officialApiKey') || ''),
@@ -1466,7 +1398,7 @@ function idleField(guhwoo: { idlePrompt?: string, idleActions?: { prompt: string
 async function refreshLive() {
   const state = await client().liveAdmin().catch(() => fetch('/api/live').then((response) => response.json()))
   const publicLive = await fetch('/api/live').then((response) => response.json()).catch(() => ({}))
-  liveHostName = publicLive.hostName || ''
+  liveHostName = state.hostName || publicLive.hostName || ''
   const labels: Record<string, string> = { idle: '未开播', starting: '正在开播', live: '直播中', closing: '正在结束' }
   roomLiveStatus = state.status || 'idle'
   roomLiveSource = state.source === 'tools' ? 'tools' : 'role'
@@ -1474,7 +1406,7 @@ async function refreshLive() {
   roomLiveStage = state.stage || publicLive.stage || roomLiveStages.at(-1)?.text || ''
   roomSchedule = await client().getSchedule().catch(() => roomSchedule)
   paintRoomLive()
-  if (roomLiveStatus === 'starting' && roomLiveSource !== 'tools') {
+  if ((roomLiveStatus === 'starting' || roomLiveStatus === 'live') && roomLiveSource !== 'tools') {
     if (!roomStagePoll) pollRoomLiveStages().catch(() => {})
   } else if (roomActionPending !== 'start') {
     stopRoomLiveStagePoll()
@@ -1602,6 +1534,7 @@ document.querySelector<HTMLButtonElement>('#typing')!.addEventListener('click', 
 document.addEventListener('visibilitychange', () => syncRoleTestPresence())
 window.addEventListener('pagehide', () => syncRoleTestPresence())
 showConfig('roles')
+refreshLive().catch(() => {})
 load().then(refreshLive).catch(showError)
 
 type RoomRole = { id: string, name: string, published: boolean, active: boolean }
@@ -1696,13 +1629,13 @@ function schedulePayload(extra: Record<string, unknown> = {}) {
   const schedule = roomSchedule || {}
   const publishedIds = new Set(roomRoles.filter((role) => role.published).map((role) => role.id))
   const payload = {
-    enabled: Boolean(schedule.enabled),
+    enabled: false,
     startTime: schedule.startTime || '09:00',
     endTime: schedule.endTime || '22:00',
     replayUrl: schedule.replayUrl || '',
     exitUrl: schedule.exitUrl || '',
     saveVideo: Boolean(schedule.saveVideo),
-    slots: schedule.slots || [],
+    slots: [],
     virtualOnline: schedule.virtualOnline || 0,
     plans: schedule.plans || [],
     timezone: schedule.timezone || 'Asia/Shanghai',
@@ -2207,7 +2140,6 @@ async function saveRoom(extra: Record<string, unknown>) {
   roomSchedule = saved
   paintRoomLive()
   renderRoomPlans()
-  showSchedule(saved)
 }
 
 roomZoneButton.addEventListener('click', () => {

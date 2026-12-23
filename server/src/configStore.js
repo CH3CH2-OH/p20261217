@@ -509,6 +509,14 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
     if (kept.length === raw.plans.length) return
     writeJsonAtomic(scheduleFile, { ...raw, plans: kept })
   }
+  function clearLegacyBroadcastWindow() {
+    const raw = readJson(scheduleFile, null)
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+    const slots = Array.isArray(raw.slots) ? raw.slots : []
+    if (raw.enabled !== true && slots.length === 0) return
+    writeJsonAtomic(scheduleFile, { ...raw, enabled: false, slots: [] })
+  }
+  clearLegacyBroadcastWindow()
   function applyCharacter(existing, input, published) {
     const aspectRatio = text(input?.aspectRatio) || existing.aspectRatio || 'auto'
     const brain = text(input?.brain) || existing.brain || 'hosted'

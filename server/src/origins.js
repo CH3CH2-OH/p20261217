@@ -1,4 +1,4 @@
-function isPrivateHost(hostname) {
+export function isPrivateHost(hostname) {
   const host = String(hostname || '').replace(/^\[|\]$/g, '').toLowerCase()
   if (host === 'localhost' || host.endsWith('.local')) return true
   if (host === '::1' || host.startsWith('fe80:')) return true

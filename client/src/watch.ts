@@ -1976,8 +1976,23 @@ if (!returning) {
   if (!saved) {
     location.replace('/dlm?funloom=1')
   } else {
-    showPlayer(saved)
-    await finishRecharge()
+    try {
+      const response = await fetch('/api/funloom/me', { headers: { 'x-chat-token': saved.chatToken } })
+      if (!response.ok) {
+        location.replace('/dlm?funloom=1')
+      } else {
+        const body = await response.json().catch(() => ({}))
+        showPlayer({
+          id: body.id || saved.id,
+          nickname: body.nickname || saved.nickname || '',
+          avatarUrl: body.avatarUrl || '',
+          chatToken: saved.chatToken,
+        })
+        await finishRecharge()
+      }
+    } catch {
+      location.replace('/dlm?funloom=1')
+    }
   }
 }
 if (storedPlayer()) refreshLobby()?.catch(() => {})
