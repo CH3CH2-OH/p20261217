@@ -471,6 +471,13 @@ test('my SC shows four danmaku and pages the rest', () => {
   assert.match(css, /\.mine-list\s*\{[^}]*overflow:\s*hidden/)
 })
 
+test('ordinary danmaku stays unreplied instead of showing a refund', () => {
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const returned = script.slice(script.indexOf('function returnMine'), script.indexOf('function showBalance'))
+  assert.match(returned, /plain/)
+  assert.match(returned, /returned/)
+})
+
 test('my SC keeps ordinary danmaku after a paid send', () => {
   const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
   const remember = script.slice(script.indexOf('function rememberMine'), script.indexOf('function noteReply'))
@@ -636,6 +643,12 @@ test('empty danmaku row starts collapsed and expands with animation before chips
   assert.equal(/\.danmaku-row\.is-collapsed\s+\.danmaku-bar\s*\{[^}]*display:\s*none/.test(css), false)
 })
 
+test('clicking SC expands the danmaku bar as the reverse of collapse', () => {
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+  assert.match(css, /:is\(body\.watch,\s*\.watch-embed\)\s+\.danmaku-row\s*\{[^}]*justify-content:\s*flex-end/)
+  assert.equal(/:is\(body\.watch,\s*\.watch-embed\)\s+\.danmaku-row\.is-collapsed\s*\{[^}]*justify-content:\s*flex-end/.test(css), false)
+})
+
 test('watch page blocks selecting or copying UI text but keeps the composer editable', () => {
   const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
   assert.match(css, /body\.watch\s*\{[^}]*user-select:\s*none/)
@@ -668,28 +681,28 @@ test('watch page fills the mobile viewport and keeps the resting lobby from grow
   assert.match(css, /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*body\.watch\.is-resting\s+\.preview-stage[\s\S]*aspect-ratio:\s*1\s*\/\s*1/)
 })
 
-test('clicking an off-air replay enters fullscreen, and leaving fullscreen pauses it', () => {
+test('tapping an off-air replay video opens the replay player', () => {
+  const html = fs.readFileSync(new URL('../watch.html', import.meta.url), 'utf8')
   const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
   const lobby = script.slice(script.indexOf('function showLobby'), script.indexOf('let lobbyRequest'))
-  const playClicks = [...lobby.matchAll(/playButton\.addEventListener\('click'[\s\S]*?\n\s*\}\)/g)].map((match) => match[0])
-  assert.equal(playClicks.length, 2)
-  for (const click of playClicks) assert.match(click, /startReplayFullscreen\(/)
-  assert.match(script, /function enterReplayFullscreen/)
-  assert.match(lobby, /fullscreenchange/)
-  assert.match(lobby, /webkitendfullscreen/)
-  assert.match(lobby, /video\.pause\(\)/)
+  assert.match(html, /id="replay-player"/)
+  assert.match(lobby, /video\.addEventListener\('click'/)
+  assert.match(lobby, /startReplay\(|openReplayPlayer\(/)
+  assert.match(lobby, /playsInline\s*=\s*true|playsinline/)
+  assert.equal(lobby.includes('startReplayFullscreen('), false)
+  assert.equal(lobby.includes('video.controls = true'), false)
 })
 
-test('an iPhone replay arms the video before the tap and fullscreens the video element', () => {
+test('an iPhone replay arms the video before the tap and plays inline', () => {
   const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
   const lobby = script.slice(script.indexOf('function showLobby'), script.indexOf('let lobbyRequest'))
   const flv = lobby.slice(lobby.indexOf("clip.kind === 'flv'"))
   const armAt = flv.indexOf('void arm()')
-  const clickAt = flv.indexOf("playButton.addEventListener('click'")
-  assert.equal(armAt >= 0 && clickAt > armAt, true)
-  assert.match(script, /document\.fullscreenEnabled/)
-  assert.match(script, /webkitEnterFullscreen/)
-  assert.match(script, /mode === 'video'/)
+  const playAt = flv.indexOf('playClip =')
+  assert.equal(armAt >= 0 && playAt > armAt, true)
+  assert.match(lobby, /playButton\.addEventListener\('click'/)
+  assert.match(lobby, /webkit-playsinline|playsInline/)
+  assert.equal(lobby.includes('webkitEnterFullscreen'), false)
 })
 
 test('off-air replay thumbnails only show the play button', () => {
@@ -698,8 +711,40 @@ test('off-air replay thumbnails only show the play button', () => {
   assert.match(lobby, /replay-play/)
   assert.equal(lobby.includes('replay-controls'), false)
   assert.equal(/\breplay-full\b/.test(lobby), false)
-  assert.equal(lobby.includes('播放进度'), false)
   assert.equal(lobby.includes("fullscreen.textContent = '全屏'"), false)
+})
+
+test('replay player has an exit button, pause, draggable progress, and duration', () => {
+  const html = fs.readFileSync(new URL('../watch.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+  const player = html.slice(html.indexOf('id="replay-player"'), html.indexOf('id="lobby"'))
+  const exitAt = player.indexOf('id="replay-exit"')
+  const pauseAt = player.indexOf('id="replay-pause"')
+  const seekAt = player.indexOf('id="replay-seek"')
+  const timeAt = player.indexOf('id="replay-time"')
+  assert.match(html, /id="replay-player"[^>]*hidden/)
+  assert.equal(exitAt >= 0 && pauseAt > exitAt && seekAt > pauseAt && timeAt > seekAt, true)
+  assert.match(player, /id="replay-exit"[^>]*aria-label="退出播放"/)
+  assert.match(player, /id="replay-pause"[^>]*aria-label="暂停"/)
+  assert.match(player, /id="replay-seek"[^>]*type="range"/)
+  assert.match(player, /id="replay-time"/)
+  assert.match(script, /replayExit\.addEventListener\('click'/)
+  assert.match(script, /closeReplayPlayer\(/)
+  assert.match(script, /replaySeek\.addEventListener\('input'/)
+  assert.match(script, /replayPause\.addEventListener\('click'/)
+  assert.match(script, /replay-player-open|replayPlayer\.hidden\s*=\s*false/)
+  assert.match(css, /#replay-player\s*\{[^}]*position:\s*fixed/)
+  assert.match(css, /#replay-seek|input\[type="range"\]|#replay-player input/)
+})
+
+test('leaving the replay player returns to the resting lobby', () => {
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const close = script.slice(script.indexOf('function closeReplayPlayer'), script.indexOf('function closeReplayPlayer') + 700)
+  assert.match(close, /replayPlayer\.hidden\s*=\s*true/)
+  assert.match(close, /\.pause\(/)
+  assert.match(script, /lobby\.hidden/)
+  assert.equal(close.includes('leaveWatch('), false)
 })
 
 test('room live uses one button that toggles between start and stop', () => {
@@ -750,16 +795,16 @@ test('off-air mp4 replays do not preload the whole file before play', () => {
   assert.match(file, /preload = 'metadata'|preload = 'none'/)
 })
 
-test('a mobile replay falls back to page fullscreen when native fullscreen does not start', () => {
+test('a playing off-air replay uses the custom player bar instead of native controls', () => {
+  const html = fs.readFileSync(new URL('../watch.html', import.meta.url), 'utf8')
   const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
   const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
-  const lobby = script.slice(script.indexOf('function showLobby'), script.indexOf('let lobbyRequest'))
-  assert.match(script, /function isPhoneReplay/)
-  assert.match(script, /isPhoneReplay\(\)/)
-  assert.match(lobby, /is-replay-fullscreen/)
-  assert.match(lobby, /enterCssReplayFullscreen/)
-  assert.match(css, /\.preview-stage\.is-replay-fullscreen[\s\S]*?position:\s*fixed/)
-  assert.match(css, /\.preview-stage\.is-replay-fullscreen[\s\S]*?inset:\s*0/)
+  assert.match(html, /id="replay-player"/)
+  assert.match(html, /id="replay-seek"/)
+  assert.match(script, /openReplayPlayer\(/)
+  assert.match(script, /video\.controls\s*=\s*false/)
+  assert.match(css, /#replay-player/)
+  assert.match(css, /\.replay-player-bar/)
 })
 
 test('role editor uses the opening face as the character picture', () => {

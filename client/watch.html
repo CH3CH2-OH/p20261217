@@ -10,6 +10,17 @@
     <main class="shell">
       <p id="login-error" class="error"></p>
       <section id="boot" class="boot"><p>正在确认开播状态</p></section>
+      <section id="replay-player" class="replay-player" hidden>
+        <div class="replay-player-top">
+          <button id="replay-exit" class="room-back replay-exit" type="button" aria-label="退出播放"><img src="/back-icon.png" alt="" /></button>
+        </div>
+        <div id="replay-player-stage" class="replay-player-stage"></div>
+        <div class="replay-player-bar">
+          <button id="replay-pause" type="button" aria-label="暂停">❚❚</button>
+          <input id="replay-seek" type="range" min="0" max="1000" value="0" step="1" aria-label="播放进度" />
+          <span id="replay-time">00:00 / 00:00</span>
+        </div>
+      </section>
       <section id="lobby" class="lobby" hidden>
         <div class="lobby-head">
           <button id="lobby-back" class="room-back" type="button" aria-label="返回"><img src="/back-icon.png" alt="" /></button>

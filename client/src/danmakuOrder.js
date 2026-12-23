@@ -66,7 +66,9 @@ export function tierChoiceCopy({ tone, price }) {
   return {
     chip: colored ? `SC ${label} · 换档` : '普通弹幕 · 换档',
     title: colored ? `确认发送${label} SC?` : '确认发送普通弹幕?',
-    detail: `发送后先冻结 ${amount}，数字人开始读取后再扣除；未读取会在弹幕消失后退回`,
+    detail: colored
+      ? `发送后先冻结 ${amount}，数字人开始读取后再扣除；未读取会在弹幕消失后退回`
+      : `发送后先冻结 ${amount}，数字人开始读取后再扣除；未回复也不退回`,
     price: amount,
   }
 }
@@ -176,6 +178,7 @@ export function mineCardCopy(item, now) {
   const text = item.text || ''
   if (item.status === 'replying') return { meta: `${label} · 正在回复`, text }
   if (item.status === 'replied') return { meta: `${label} · 已回复`, text }
+  if (!tone) return { meta: `${label} · 未回复`, text }
   if (item.status === 'returned') return { meta: `${label} · 已退回 ${item.price} KK币`, text }
   const seconds = Number.isInteger(item.seconds) ? item.seconds : 0
   const left = Math.max(0, seconds - Math.floor((now - item.sentAt) / 1000))

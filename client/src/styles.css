@@ -1214,11 +1214,11 @@ body.watch #studio .ai-mark {
 :is(body.watch, .watch-embed) .danmaku-row {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 10px;
   height: 61px;
   margin: 0 0 10px;
 }
-:is(body.watch, .watch-embed) .danmaku-row.is-collapsed { justify-content: flex-end; }
 :is(body.watch, .watch-embed) .danmaku-bar {
   display: flex;
   align-items: center;
@@ -2007,6 +2007,74 @@ body.watch.is-resting .replay-play {
   font-size: 14px;
   line-height: 36px;
   background: rgba(28, 25, 23, 0.45);
+}
+#replay-player {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+  color: white;
+}
+body.replay-player-open { overflow: hidden; }
+.replay-player-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding: calc(8px + env(safe-area-inset-top)) 8px 0;
+}
+.replay-exit img { filter: brightness(0) invert(1); }
+.replay-player-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+}
+.replay-player-stage video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+.replay-player-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  background: #000;
+}
+.replay-player-bar button {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: white;
+  font-size: 16px;
+  line-height: 40px;
+}
+#replay-seek {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  accent-color: #fff;
+}
+#replay-time {
+  flex: none;
+  min-width: 92px;
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 body.watch.is-resting .mask { color: #a1a1aa; }
 @media (max-width: 520px) {

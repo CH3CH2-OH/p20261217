@@ -1271,3 +1271,53 @@ test('tools live does not write the official status snapshot', async () => {
     server.close()
   }
 })
+
+test('an unread ordinary danmaku is charged and an unread SC is refunded', async () => {
+  const charges = []
+  const refunds = []
+  const { base, headers } = await start((token) => token === 'token-1'
+    ? { id: 'user-1', nickname: '小明', avatarUrl: '' }
+    : null, {
+    quoteDanmaku: async (_token, body) => {
+      if (body.itemId === 'plain-1') return { balance: 99, currency: 'diamonds', tier: '', seconds: 0, price: 1, name: '普通弹幕' }
+      return { balance: 70, currency: 'diamonds', tier: 'green', seconds: 90, price: 30, name: '绿色弹幕' }
+    },
+    collectDanmaku: async (_token, body) => {
+      charges.push(body.idempotencyKey)
+      if (body.itemId === 'plain-1') return { balance: 99, currency: 'diamonds', tier: '', seconds: 0, price: 1, name: '普通弹幕' }
+      return { balance: 70, currency: 'diamonds', tier: 'green', seconds: 90, price: 30, name: '绿色弹幕' }
+    },
+    releaseDanmaku: async (_token, body) => {
+      refunds.push(body.idempotencyKey)
+      return { balance: 100, currency: 'diamonds' }
+    },
+    dialoguePolicy: 'reading',
+  })
+  const speaker = await openSocket(base)
+  speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
+  await nextMessage(speaker)
+  await fetch(base + '/api/live', { method: 'POST', headers })
+  const firstPaid = waitFor(speaker, 'danmaku.paid')
+  speaker.send(JSON.stringify({ type: 'chat', text: '先读这条', itemId: 'green-1', idempotencyKey: 'danmaku-key-hold' }))
+  await firstPaid
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const ordinaryPaid = waitFor(speaker, 'danmaku.paid')
+  speaker.send(JSON.stringify({ type: 'chat', text: '普通未回', itemId: 'plain-1', idempotencyKey: 'danmaku-key-plain' }))
+  await ordinaryPaid
+  const scPaid = waitFor(speaker, 'danmaku.paid')
+  speaker.send(JSON.stringify({ type: 'chat', text: 'SC未回', itemId: 'green-1', idempotencyKey: 'danmaku-key-sc' }))
+  await scPaid
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.deepEqual(charges, ['danmaku-key-hold'])
+  assert.deepEqual(refunds, [])
+  const returned = waitFor(speaker, 'danmaku.returned')
+  try {
+    await fetch(base + '/api/live', { method: 'DELETE', headers })
+    assert.equal((await returned).id, 'danmaku-key-sc')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.deepEqual(charges, ['danmaku-key-hold', 'danmaku-key-plain'])
+    assert.deepEqual(refunds, ['danmaku-key-sc'])
+  } finally {
+    speaker.close()
+  }
+})

@@ -45,7 +45,18 @@ const recordsEmpty = document.querySelector<HTMLElement>('#records-empty')!
 const replay = document.querySelector<HTMLElement>('#replay')!
 const replayEmpty = document.querySelector<HTMLElement>('#replay-empty')!
 const replayList = document.querySelector<HTMLElement>('#replay-list')!
+const replayPlayer = document.querySelector<HTMLElement>('#replay-player')!
+const replayExit = document.querySelector<HTMLButtonElement>('#replay-exit')!
+const replayPause = document.querySelector<HTMLButtonElement>('#replay-pause')!
+const replaySeek = document.querySelector<HTMLInputElement>('#replay-seek')!
+const replayTime = document.querySelector<HTMLElement>('#replay-time')!
+const replayPlayerStage = document.querySelector<HTMLElement>('#replay-player-stage')!
 let stopReplays: Array<() => void> = []
+let activeReplayVideo: HTMLVideoElement | null = null
+let activeReplayHome: HTMLElement | null = null
+let activeReplayPlay: HTMLButtonElement | null = null
+let activeReplayPlayClip: (() => void) | null = null
+let replaySeeking = false
 const audience = document.querySelector<HTMLButtonElement>('#audience')!
 const audienceFaces = document.querySelector<HTMLElement>('#audience-faces')!
 const audienceCount = document.querySelector<HTMLElement>('#audience-count')!
@@ -633,6 +644,7 @@ function noteReply(text: string, start?: number, end?: number, id = '') {
 function returnMine(id = '') {
   for (const item of mines) {
     if (id && item.id !== id) continue
+    if (item.tier === 'plain') continue
     if (item.status === 'waiting') item.status = 'returned'
   }
   renderMine()
@@ -1122,48 +1134,60 @@ function replayLength(seconds = 0) {
   return formatDuration(seconds).replace(/^00:/, '')
 }
 
-type ReplayFrame = HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void }
-type ReplayVideo = HTMLVideoElement & {
-  webkitEnterFullscreen?: () => void
-  webkitDisplayingFullscreen?: boolean
+function replayClock(seconds = 0) {
+  const value = Number.isFinite(seconds) && seconds > 0 ? seconds : 0
+  const text = formatDuration(value)
+  return text.startsWith('00:') ? text.slice(3) : text
 }
 
-function replayFullscreenNode() {
-  const doc = document as Document & { webkitFullscreenElement?: Element | null }
-  return document.fullscreenElement || doc.webkitFullscreenElement || null
+function replayDuration(video: HTMLVideoElement) {
+  if (Number.isFinite(video.duration) && video.duration > 0) return video.duration
+  const fallback = Number(video.dataset.seconds || 0)
+  return Number.isFinite(fallback) && fallback > 0 ? fallback : 0
 }
 
-function enterVideoFullscreen(video: HTMLVideoElement) {
-  const media = video as ReplayVideo
-  if (typeof media.webkitEnterFullscreen !== 'function') return 'none' as const
-  try {
-    media.webkitEnterFullscreen()
-    return 'video' as const
-  } catch {
-    return 'none' as const
+function paintReplayPlayer() {
+  const media = activeReplayVideo
+  if (!media) return
+  const duration = replayDuration(media)
+  const current = Number.isFinite(media.currentTime) ? media.currentTime : 0
+  if (!replaySeeking) replaySeek.value = duration > 0 ? String(Math.round((current / duration) * 1000)) : '0'
+  replayTime.textContent = `${replayClock(current)} / ${replayClock(duration)}`
+  replayPause.textContent = media.paused ? '▶' : '❚❚'
+  replayPause.setAttribute('aria-label', media.paused ? '播放' : '暂停')
+}
+
+function closeReplayPlayer() {
+  const media = activeReplayVideo
+  if (media) media.pause()
+  if (media && activeReplayHome) {
+    if (activeReplayPlay) activeReplayHome.append(media, activeReplayPlay)
+    else activeReplayHome.append(media)
   }
+  if (activeReplayPlay) activeReplayPlay.hidden = false
+  activeReplayVideo = null
+  activeReplayHome = null
+  activeReplayPlay = null
+  activeReplayPlayClip = null
+  replaySeeking = false
+  replayPlayer.hidden = true
+  document.body.classList.remove('replay-player-open')
 }
 
-function isPhoneReplay() {
-  return /iPhone|iPod/.test(navigator.userAgent) || (!document.fullscreenEnabled && typeof (document.createElement('video') as ReplayVideo).webkitEnterFullscreen === 'function')
-}
-
-function enterReplayFullscreen(frame: HTMLElement, video: HTMLVideoElement) {
-  if (replayFullscreenNode() === frame) return Promise.resolve('element' as const)
-  if ((video as ReplayVideo).webkitDisplayingFullscreen) return Promise.resolve('video' as const)
-  if (isPhoneReplay()) return Promise.resolve(enterVideoFullscreen(video))
-  const stage = frame as ReplayFrame
-  const request = document.fullscreenEnabled ? (stage.requestFullscreen || stage.webkitRequestFullscreen) : undefined
-  if (typeof request !== 'function') return Promise.resolve(enterVideoFullscreen(video))
-  try {
-    const result = request.call(stage)
-    if (result && typeof result.then === 'function') {
-      return result.then(() => 'element' as const).catch(() => enterVideoFullscreen(video))
-    }
-    return Promise.resolve('element' as const)
-  } catch {
-    return Promise.resolve(enterVideoFullscreen(video))
-  }
+function openReplayPlayer(video: HTMLVideoElement, frame: HTMLElement, playButton: HTMLButtonElement, playClip: () => void) {
+  if (activeReplayVideo && activeReplayVideo !== video) closeReplayPlayer()
+  activeReplayVideo = video
+  activeReplayHome = frame
+  activeReplayPlay = playButton
+  activeReplayPlayClip = playClip
+  video.controls = false
+  video.muted = false
+  playButton.hidden = true
+  replayPlayerStage.append(video)
+  replayPlayer.hidden = false
+  document.body.classList.add('replay-player-open')
+  playClip()
+  paintReplayPlayer()
 }
 
 const hostName = document.querySelector<HTMLElement>('#host-name')!
@@ -1182,6 +1206,7 @@ function showLobby(body: { status?: string, aspectRatio?: string, hostName?: str
   boot.hidden = true
   const onAir = body.status === 'live' || body.status === 'starting'
   const resting = !onAir
+  if (!resting) closeReplayPlayer()
   lobby.hidden = !resting
   studio.hidden = resting
   document.body.classList.toggle('is-resting', resting)
@@ -1202,6 +1227,7 @@ function showLobby(body: { status?: string, aspectRatio?: string, hostName?: str
   })
   if (resting && nextReplayKey === lobbyReplayKey && replayList.childElementCount > 0) return
   lobbyReplayKey = nextReplayKey
+  closeReplayPlayer()
   for (const stop of stopReplays) stop()
   stopReplays = []
   replayList.replaceChildren()
@@ -1222,8 +1248,11 @@ function showLobby(body: { status?: string, aspectRatio?: string, hostName?: str
     video.controls = false
     video.muted = true
     video.playsInline = true
+    video.setAttribute('playsinline', '')
+    video.setAttribute('webkit-playsinline', '')
     video.disableRemotePlayback = true
     video.preload = 'metadata'
+    video.dataset.seconds = String(clip.seconds || 0)
     const playButton = document.createElement('button')
     playButton.type = 'button'
     playButton.className = 'replay-play'
@@ -1242,93 +1271,46 @@ function showLobby(body: { status?: string, aspectRatio?: string, hostName?: str
     block.append(frame, caption)
     replayList.append(block)
     let opened = false
-    const showPlay = () => { playButton.hidden = false }
-    const hidePlay = () => { if (opened) playButton.hidden = true }
-    let stageFullscreen = false
-    let pendingFullscreen = false
     let replayActive = false
-    const replayIsFullscreen = () => replayFullscreenNode() === frame || Boolean((video as ReplayVideo).webkitDisplayingFullscreen)
-    const cssReplayFullscreen = () => frame.classList.contains('is-replay-fullscreen')
-    const enterCssReplayFullscreen = () => {
-      frame.classList.add('is-replay-fullscreen')
-      document.body.classList.add('replay-fullscreen-open')
-      pendingFullscreen = false
-      stageFullscreen = true
-    }
-    const leaveCssReplayFullscreen = () => {
-      if (!cssReplayFullscreen()) return false
-      frame.classList.remove('is-replay-fullscreen')
-      document.body.classList.remove('replay-fullscreen-open')
-      return true
-    }
-    const leaveReplayFullscreen = () => {
-      pendingFullscreen = false
-      leaveCssReplayFullscreen()
-      if (!stageFullscreen && !replayActive) return
-      stageFullscreen = false
+    let playClip = () => {}
+    const showPlay = () => { playButton.hidden = false }
+    const hidePlay = () => { playButton.hidden = true }
+    const resetReplay = () => {
       replayActive = false
-      if (!video.paused) video.pause()
+      video.controls = false
+      if (activeReplayVideo === video) paintReplayPlayer()
+      else showPlay()
     }
-    const onReplayFullscreen = () => {
-      if (replayIsFullscreen()) {
-        pendingFullscreen = false
-        stageFullscreen = true
-        return
+    const startReplay = () => {
+      opened = true
+      replayActive = true
+      video.muted = false
+      video.controls = false
+      hidePlay()
+      for (const other of replayList.querySelectorAll('video')) {
+        if (other === video) continue
+        other.pause()
       }
-      if (cssReplayFullscreen() || pendingFullscreen || !stageFullscreen) return
-      leaveReplayFullscreen()
-    }
-    const startReplayFullscreen = () => {
-      pendingFullscreen = true
-      void enterReplayFullscreen(frame, video).then((mode) => {
-        if (mode === 'element' && replayIsFullscreen()) {
-          pendingFullscreen = false
-          stageFullscreen = true
-          return
-        }
-        if (mode === 'video') {
-          window.setTimeout(() => {
-            if (!replayActive || replayIsFullscreen() || cssReplayFullscreen()) return
-            enterCssReplayFullscreen()
-          }, 280)
-          return
-        }
-        if (replayActive) enterCssReplayFullscreen()
+      openReplayPlayer(video, frame, playButton, () => {
+        playClip()
       })
     }
-    document.addEventListener('fullscreenchange', onReplayFullscreen)
-    document.addEventListener('webkitfullscreenchange', onReplayFullscreen)
-    video.addEventListener('webkitbeginfullscreen', onReplayFullscreen)
-    video.addEventListener('webkitendfullscreen', onReplayFullscreen)
-    stopReplays.push(() => {
-      document.removeEventListener('fullscreenchange', onReplayFullscreen)
-      document.removeEventListener('webkitfullscreenchange', onReplayFullscreen)
-      leaveCssReplayFullscreen()
-    })
-    const begin = () => {
-      opened = true
-      video.muted = false
-    }
-    video.addEventListener('play', hidePlay)
-    video.addEventListener('pause', showPlay)
-    video.addEventListener('ended', () => { opened = false; showPlay() })
+    video.addEventListener('play', () => { hidePlay(); if (activeReplayVideo === video) paintReplayPlayer() })
+    video.addEventListener('pause', () => { if (!opened) showPlay(); if (activeReplayVideo === video) paintReplayPlayer() })
+    video.addEventListener('timeupdate', () => { if (activeReplayVideo === video) paintReplayPlayer() })
+    video.addEventListener('loadedmetadata', () => { if (activeReplayVideo === video) paintReplayPlayer() })
+    video.addEventListener('ended', resetReplay)
     video.addEventListener('click', () => {
-      if (cssReplayFullscreen()) leaveReplayFullscreen()
-      else if (!video.paused) video.pause()
+      if (activeReplayVideo !== video) startReplay()
+    })
+    playButton.addEventListener('click', (event) => {
+      event.stopPropagation()
+      startReplay()
     })
     if (clip.kind === 'file') {
       video.preload = 'metadata'
       video.src = clip.url
-      playButton.addEventListener('click', (event) => {
-        event.stopPropagation()
-        begin()
-        replayActive = true
-        for (const other of replayList.querySelectorAll('video')) {
-          if (other !== video) other.pause()
-        }
-        startReplayFullscreen()
-        video.play().then(() => { if (!replayActive) video.pause() }).catch(() => {})
-      })
+      playClip = () => { video.play().then(() => { if (activeReplayVideo !== video) video.pause() }).catch(() => {}) }
     } else if (clip.kind === 'flv') {
       let playback: PlatformPlayback | null = null
       let pending = false
@@ -1344,14 +1326,10 @@ function showLobby(body: { status?: string, aspectRatio?: string, hostName?: str
         })
       }
       void arm()
-      playButton.addEventListener('click', (event) => {
-        event.stopPropagation()
-        begin()
-        replayActive = true
+      playClip = () => {
         if (playback) playback.play()
-        else void arm().then((player) => { if (replayActive) player?.play() })
-        startReplayFullscreen()
-      })
+        else void arm().then((player) => { if (activeReplayVideo === video) player?.play() })
+      }
     }
   }
 }
@@ -1692,6 +1670,23 @@ async function leaveWatch() {
 
 lobbyBack.addEventListener('click', () => { void leaveWatch() })
 roomBack.addEventListener('click', () => { void leaveWatch() })
+replayExit.addEventListener('click', () => { closeReplayPlayer() })
+replayPause.addEventListener('click', () => {
+  const media = activeReplayVideo
+  if (!media) return
+  if (media.paused) activeReplayPlayClip?.()
+  else media.pause()
+  paintReplayPlayer()
+})
+replaySeek.addEventListener('input', () => {
+  const media = activeReplayVideo
+  if (!media) return
+  replaySeeking = true
+  const duration = replayDuration(media)
+  if (duration > 0) media.currentTime = (Number(replaySeek.value) / 1000) * duration
+  paintReplayPlayer()
+})
+replaySeek.addEventListener('change', () => { replaySeeking = false })
 
 window.setInterval(() => {
   const now = Date.now()

@@ -319,6 +319,10 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
     const id = typeof line?.id === 'string' ? line.id : ''
     const hold = id ? holds.get(id) : null
     if (!hold || hold.collecting) return
+    if (!DANMAKU_TIERS.has(hold.quoted?.tier)) {
+      await readDanmaku(line)
+      return
+    }
     holds.delete(id)
     let released = null
     if (typeof releaseDanmaku === 'function') {
