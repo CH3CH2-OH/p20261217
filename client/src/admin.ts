@@ -1921,16 +1921,15 @@ function paintRoomLive() {
   const tempName = temp?.source === 'role' && temp.roleId ? roleName(temp.roleId) : ''
   const name = officialLive() ? (liveHostName || tempName || (plan ? roleName(plan.roleId) : (active?.name || ''))) : (plan ? roleName(plan.roleId) : (active?.name || ''))
   const onAir = officialLive()
-  const officialClosing = roomLiveStatus === 'closing' && roomLiveSource !== 'tools'
+  const officialClosing = (roomLiveStatus === 'closing' && roomLiveSource !== 'tools') || roomActionPending === 'stop'
   const showStop = onAir || roomActionPending === 'start'
   roomLive.classList.toggle('is-live', onAir)
-  roomStart.textContent = showStop ? '立即停播' : '立即开播'
-  roomStart.disabled = roomActionPending === 'stop' || officialClosing || (roomLiveStatus === 'starting' && roomLiveSource === 'tools')
+  roomStart.textContent = officialClosing ? '关播中' : (showStop ? '立即停播' : '立即开播')
+  roomStart.disabled = officialClosing || (roomLiveStatus === 'starting' && roomLiveSource === 'tools')
   if (roomActionPending === 'start') roomLiveTitle.textContent = '● 正在开播'
-  else if (roomActionPending === 'stop') roomLiveTitle.textContent = '● 正在停播'
+  else if (officialClosing) roomLiveTitle.textContent = '● 正在结束'
   else if (onAir && roomLiveStatus === 'live') roomLiveTitle.textContent = `● 直播中${name ? ` · ${name}` : ''}`
   else if (onAir) roomLiveTitle.textContent = `● 正在开播${name ? ` · ${name}` : ''}`
-  else if (officialClosing) roomLiveTitle.textContent = '● 正在结束'
   else roomLiveTitle.textContent = '● 未开播'
   if (onAir && plan) roomLiveMeta.textContent = `${plan.startTime} 开播 · 当前时段 ${planRange(plan)}`
   else if (onAir) roomLiveMeta.textContent = '当前没有排期时段'
@@ -2352,6 +2351,7 @@ document.querySelector<HTMLButtonElement>('#room-zone-save')!.addEventListener('
 for (const filter of [roomFilterKind, roomFilterRole, roomFilterStatus]) filter.addEventListener('change', renderRoomPlans)
 document.querySelector<HTMLButtonElement>('#room-add')!.addEventListener('click', () => openPlanEditor())
 roomStart.addEventListener('click', () => {
+  if (roomLiveStatus === 'closing' || roomActionPending === 'stop') return
   if (officialLive() || roomActionPending === 'start') openStopDialog()
   else openStartDialog()
 })

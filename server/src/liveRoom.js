@@ -21,7 +21,7 @@ function emptyMonitor() {
   return { whepUrl: null, rtmp: [], warning: null, billedSeconds: null, image: null }
 }
 
-export function createLiveRoom({ openSession, now = () => Date.now(), schedule = (fn, ms) => setTimeout(fn, ms), cancel = (id) => clearTimeout(id), dialoguePolicy = 'latest', hostName = () => '', onRead = async () => {}, onReturn = () => {}, playbackPath = '/media/live.flv', onSession = () => {}, onSessionReleased = () => {}, faceRules = () => null }) {
+export function createLiveRoom({ openSession, now = () => Date.now(), schedule = (fn, ms) => setTimeout(fn, ms), cancel = (id) => clearTimeout(id), wait = (ms) => new Promise((resolve) => schedule(resolve, ms)), dialoguePolicy = 'latest', hostName = () => '', onRead = async () => {}, onReturn = () => {}, playbackPath = '/media/live.flv', onSession = () => {}, onSessionReleased = () => {}, faceRules = () => null }) {
   function characterName() {
     const name = String(hostName() || '').trim()
     return name || '主播'
@@ -31,6 +31,8 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
   let sessionId = null
   let handle = null
   let starting = null
+  let stopping = null
+  const closeRetryDelays = [1000, 2000, 4000]
   let monitor = emptyMonitor()
   let replying = null
   let caption = ''
@@ -225,7 +227,7 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
               emit({ type: 'session.warning', warning: 'expiring' })
             } else if (event.type === 'session.closed') {
               const reason = event.reason
-              reset(true)
+              if (status !== 'closing') reset(true)
               emit({ type: 'session.closed', reason })
             }
           })
@@ -256,17 +258,28 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
     },
     async stop() {
       if (starting) await starting.catch(() => {})
+      if (stopping) return stopping
       if (status === 'idle') throw httpError(409, '当前没有直播')
       status = 'closing'
       emitState()
-      try {
-        await handle.close()
+      stopping = (async () => {
+        let attempt = 0
+        while (true) {
+          try {
+            await handle.close()
+            break
+          } catch {
+            const delay = closeRetryDelays[Math.min(attempt, closeRetryDelays.length - 1)]
+            attempt += 1
+            await wait(delay)
+          }
+        }
         reset(true)
         return { status: 'idle' }
-      } catch {
-        reset(false)
-        throw httpError(502, '直播已在本地结束，但 Guhwoo 会话关闭失败')
-      }
+      })().finally(() => {
+        stopping = null
+      })
+      return stopping
     },
     async chat(player, text, tier = '', seconds = 0, price = null, id = '') {
       const value = text.trim()

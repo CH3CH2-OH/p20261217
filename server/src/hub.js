@@ -87,7 +87,7 @@ function httpError(status, message) {
   return Object.assign(new Error(message), { status })
 }
 
-export function attachHub(server, { room, allowedOrigins, viewer = () => null, virtualOnline = () => 0, chargeDanmaku = null, quoteDanmaku = null, collectDanmaku = null, releaseDanmaku = null, moderateChat = null, chatMute = null, now = () => Date.now() } = {}) {
+export function attachHub(server, { room, allowedOrigins, viewer = () => null, virtualOnline = () => 0, chargeDanmaku = null, quoteDanmaku = null, collectDanmaku = null, releaseDanmaku = null, moderateChat = null, chatMute = null, now = () => Date.now(), onPublish = () => {} } = {}) {
   const wss = new WebSocketServer({ noServer: true })
   const sockets = new Set()
   const contributions = new Map()
@@ -121,6 +121,7 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
     if (index >= 0) danmaku.splice(index, 1)
   }
   function publish(event) {
+    onPublish(event)
     for (const socket of sockets) send(socket, event)
   }
   function sendDanmaku(socket) {

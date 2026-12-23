@@ -494,7 +494,7 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
         const source = store.liveSource?.() === 'tools' ? 'tools' : 'role'
         const state = await room.adminState()
         const snapshot = source === 'role' ? liveStatus?.read?.() : null
-        if (snapshot) {
+        if (snapshot && (state.status === 'starting' || state.status === 'live')) {
           return send(res, 200, {
             ...state,
             status: snapshot.status,

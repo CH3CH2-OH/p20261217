@@ -9,6 +9,7 @@ import { muteNotice } from './muteCopy.js'
 import { closedReason } from './whep.js'
 import { openLiveSound, unlockLiveSound } from './liveSound.js'
 import { watchReturnUrl } from './watchReturn.js'
+import { createReplayArm } from './replayArm.js'
 
 type PlatformPlayback = { supported?: boolean, play: () => void, stop: () => void }
 let streamPlayer: Promise<{ playPlatformStream: (video: HTMLVideoElement, url: string, options?: Record<string, unknown>) => PlatformPlayback }> | null = null
@@ -1195,6 +1196,7 @@ const boot = document.querySelector<HTMLElement>('#boot')!
 const bootText = boot.querySelector('p')!
 let roomStatus = ''
 let lobbyReplayKey = ''
+let replayListEpoch = 0
 let exitUrl = ''
 
 function showLobby(body: { status?: string, aspectRatio?: string, hostName?: string, nextStart?: string | null, replayUrl?: string | null, exitUrl?: string | null, replays?: { url: string, startedAt?: string, title?: string, seconds?: number, kind?: string }[], records?: { startedAt: string, endedAt: string, seconds: number, viewers?: number, chats?: number }[] }) {
@@ -1227,6 +1229,7 @@ function showLobby(body: { status?: string, aspectRatio?: string, hostName?: str
   })
   if (resting && nextReplayKey === lobbyReplayKey && replayList.childElementCount > 0) return
   lobbyReplayKey = nextReplayKey
+  replayListEpoch += 1
   closeReplayPlayer()
   for (const stop of stopReplays) stop()
   stopReplays = []
@@ -1312,24 +1315,19 @@ function showLobby(body: { status?: string, aspectRatio?: string, hostName?: str
       video.src = clip.url
       playClip = () => { video.play().then(() => { if (activeReplayVideo !== video) video.pause() }).catch(() => {}) }
     } else if (clip.kind === 'flv') {
-      let playback: PlatformPlayback | null = null
-      let pending = false
-      const builtFor = lobbyRequest
-      const arm = () => {
-        if (playback || pending) return Promise.resolve(playback)
-        pending = true
-        return loadStreamPlayer().then(({ playPlatformStream }) => {
-          if (builtFor !== lobbyRequest) return null
-          playback = playPlatformStream(video, clip.url, { autoplay: false, isLive: false })
+      const builtFor = replayListEpoch
+      const arm = createReplayArm({
+        loadPlayer: loadStreamPlayer,
+        isCurrent: () => builtFor === replayListEpoch,
+        startPlayback: ({ playPlatformStream }: { playPlatformStream: (video: HTMLVideoElement, url: string, options?: Record<string, unknown>) => PlatformPlayback }) => {
+          const playback = playPlatformStream(video, clip.url, { autoplay: false, isLive: false })
           stopReplays.push(() => playback?.stop())
           return playback
-        })
-      }
-      void arm()
-      playClip = () => {
-        if (playback) playback.play()
-        else void arm().then((player) => { if (activeReplayVideo === video) player?.play() })
-      }
+        },
+      })
+      stopReplays.push(() => arm.stop())
+      void arm.arm()
+      playClip = () => { void arm.play() }
     }
   }
 }

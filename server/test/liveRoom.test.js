@@ -344,18 +344,28 @@ test('stop during starting waits for the session and closes it', async () => {
 
 test('stopping releases the session id and a failed close keeps it', async () => {
   const released = []
+  let closes = 0
   const kept = createLiveRoom({
+    wait: async () => {},
     onSessionReleased: (id) => released.push(id),
     openSession: async () => ({
       sessionId: 'sess_keep',
       ready: async () => {},
       subscribe: () => () => {},
-      close: async () => { throw new Error('close failed') },
+      close: async () => {
+        closes += 1
+        if (closes === 1) throw new Error('close failed')
+      },
     }),
   })
   await kept.start(config)
-  await assert.rejects(kept.stop(), /关闭失败/)
+  const stopping = kept.stop()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(kept.getState().status, 'closing')
   assert.deepEqual(released, [])
+  await stopping
+  assert.deepEqual(released, ['sess_keep'])
 
   const freed = createLiveRoom({
     onSessionReleased: (id) => released.push(id),
@@ -368,7 +378,7 @@ test('stopping releases the session id and a failed close keeps it', async () =>
   })
   await freed.start(config)
   await freed.stop()
-  assert.deepEqual(released, ['sess_done'])
+  assert.deepEqual(released, ['sess_keep', 'sess_done'])
 })
 
 test('a concurrent session limit is reported in Chinese', async () => {
@@ -515,4 +525,114 @@ test('named face switch is sent after the reply ends', async () => {
   listener({ type: 'speech.started', say: '我站起来了', start: 0, end: 1 })
   listener({ type: 'segment.ended', status: 'completed' })
   assert.deepEqual(commands, [{ type: 'image', image: 'face2' }])
+})
+
+test('stop marks closing before Guhwoo close finishes', async () => {
+  const gate = deferred()
+  const events = []
+  const room = createLiveRoom({
+    openSession: async () => ({
+      sessionId: 'sess_close',
+      ready: async () => {},
+      subscribe: () => () => {},
+      close: () => gate.promise,
+    }),
+  })
+  room.subscribe((event) => events.push(event))
+  await room.start(config)
+  const stopping = room.stop()
+  await Promise.resolve()
+  assert.equal(room.getState().status, 'closing')
+  assert.equal(events.some((event) => event.type === 'live.state' && event.status === 'closing'), true)
+  await assert.rejects(room.start(config), (error) => error.status === 409)
+  gate.resolve()
+  await stopping
+  assert.equal(room.getState().status, 'idle')
+})
+
+test('failed Guhwoo close stays closing and retries until success', async () => {
+  let closes = 0
+  const waits = []
+  const released = []
+  let releaseRetry
+  const room = createLiveRoom({
+    wait: (ms) => {
+      waits.push(ms)
+      return new Promise((resolve) => { releaseRetry = resolve })
+    },
+    onSessionReleased: (id) => released.push(id),
+    openSession: async () => ({
+      sessionId: 'sess_retry',
+      ready: async () => {},
+      subscribe: () => () => {},
+      close: async () => {
+        closes += 1
+        if (closes < 3) throw new Error('close failed')
+      },
+    }),
+  })
+  await room.start(config)
+  const stopping = room.stop()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(room.getState().status, 'closing')
+  assert.deepEqual(released, [])
+  releaseRetry()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(room.getState().status, 'closing')
+  releaseRetry()
+  await stopping
+  assert.equal(closes, 3)
+  assert.deepEqual(waits, [1000, 2000])
+  assert.deepEqual(released, ['sess_retry'])
+  assert.equal(room.getState().status, 'idle')
+})
+
+test('session.closed during stop does not return to idle before Guhwoo close finishes', async () => {
+  const gate = deferred()
+  let listener = () => {}
+  const room = createLiveRoom({
+    openSession: async () => ({
+      sessionId: 'sess_event',
+      ready: async () => {},
+      subscribe: (fn) => { listener = fn; return () => {} },
+      close: async () => {
+        listener({ type: 'session.closed', reason: 'closed' })
+        await gate.promise
+      },
+    }),
+  })
+  await room.start(config)
+  const stopping = room.stop()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(room.getState().status, 'closing')
+  gate.resolve()
+  await stopping
+  assert.equal(room.getState().status, 'idle')
+})
+
+test('a second stop waits for the closing already in progress', async () => {
+  const gate = deferred()
+  let closes = 0
+  const room = createLiveRoom({
+    openSession: async () => ({
+      sessionId: 'sess_twice',
+      ready: async () => {},
+      subscribe: () => () => {},
+      close: async () => {
+        closes += 1
+        await gate.promise
+      },
+    }),
+  })
+  await room.start(config)
+  const first = room.stop()
+  await Promise.resolve()
+  const second = room.stop()
+  gate.resolve()
+  await Promise.all([first, second])
+  assert.equal(closes, 1)
+  assert.equal(room.getState().status, 'idle')
 })

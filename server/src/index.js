@@ -14,6 +14,8 @@ import { createFunloomShop } from './funloomShop.js'
 import { activeOverride, createBroadcastScheduler, currentPlan } from './broadcastSchedule.js'
 import { createRecordingCatalog } from './recordingCatalog.js'
 import { convertFinishedFlvs, markFinishedRecordings } from './recordMp4.js'
+import { createLiveOverlayLog } from './liveOverlayLog.js'
+import { createLiveOverlayCapture } from './liveOverlayCapture.js'
 import { closeQueuedSessions, unlockLiveSessions } from './liveSessions.js'
 import { createReportStore } from './reportStore.js'
 import { createMuteStore } from './muteStore.js'
@@ -39,8 +41,18 @@ const mediaHttpPort = Number(process.env.MEDIA_HTTP_PORT || 8000)
 const recordDir = path.join(root, 'data', 'recordings')
 const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'data', 'recordingChoices.json') })
 const liveStatus = createLiveStatus({ dataDir: path.join(root, 'data') })
-convertFinishedFlvs({ recordDir, catalog })
-markFinishedRecordings({ recordDir, catalog })
+const avatarsDir = path.join(root, 'data', 'avatars')
+await convertFinishedFlvs({ recordDir, catalog, avatarDir: avatarsDir })
+await markFinishedRecordings({ recordDir, catalog, avatarDir: avatarsDir })
+const overlayLog = createLiveOverlayLog({ recordDir })
+const overlayCapture = createLiveOverlayCapture({ log: overlayLog })
+function shouldCaptureOverlay() {
+  return store.liveSource() !== 'tools' && shouldSaveLive({
+    schedule: store.loadSchedule(),
+    liveSource: store.liveSource(),
+    now: new Date(),
+  })
+}
 const reports = createReportStore({ dataDir: path.join(root, 'data') })
 const mutes = createMuteStore({ dataDir: path.join(root, 'data') })
 const danmakuPrefs = createDanmakuPrefStore({ dataDir: path.join(root, 'data') })
@@ -114,7 +126,7 @@ await closeQueuedSessions({ store, kind: 'roleTest', apiKey: account.testApiKey 
 liveStatus.clear()
 const allowedOrigins = (process.env.LIVE_ALLOWED_ORIGINS || 'http://localhost:5173').split(',').map((item) => item.trim()).filter(Boolean)
 let kickAccount = () => {}
-const avatars = createAvatarStore({ dir: path.join(root, 'data', 'avatars') })
+const avatars = createAvatarStore({ dir: avatarsDir })
 const funloomLogin = createFunloomLogin(store, {
   viewersFile: path.join(root, 'data', 'viewers.json'),
   onReplaced: (id) => kickAccount(id),
@@ -148,6 +160,7 @@ scheduler.start()
 let broadcastOpen = false
 let broadcastStartedAt = 0
 room.subscribe((event) => {
+  overlayCapture.onRoomEvent(event)
   if (event.type === 'session.closed') store.holdLiveAfterLimit(event.reason)
   if (event.type !== 'live.state') return
   if (store.liveSource() !== 'tools') {
@@ -158,7 +171,7 @@ room.subscribe((event) => {
         stage: event.stage || '',
         stages: event.stages || [],
       })
-    } else if (event.status === 'idle') {
+    } else if (event.status === 'closing' || event.status === 'idle') {
       liveStatus.clear()
     }
   }
@@ -168,16 +181,21 @@ room.subscribe((event) => {
     resetSessionStats()
     store.beginBroadcast(new Date())
     capturePeak()
+    if (shouldCaptureOverlay()) {
+      overlayCapture.start({ streamKey: store.loadGuhwoo().streamKey, startedAt: broadcastStartedAt })
+    }
   }
   if (event.status === 'idle' && broadcastOpen) {
+    overlayCapture.stop()
     broadcastOpen = false
     store.finishBroadcast(new Date(), sessionStats())
     resetSessionStats()
     const streamKey = store.loadGuhwoo().streamKey
     const roleId = store.liveSource() === 'tools' ? '' : store.activeRoleId()
     catalog.archiveFinished({ streamKey, roleId, since: broadcastStartedAt })
-    convertFinishedFlvs({ recordDir, catalog })
-    markFinishedRecordings({ recordDir, catalog })
+    void convertFinishedFlvs({ recordDir, catalog, avatarDir: avatarsDir }).then(() => (
+      markFinishedRecordings({ recordDir, catalog, avatarDir: avatarsDir })
+    ))
     broadcastStartedAt = 0
   }
 })
@@ -231,12 +249,16 @@ const hub = attachHub(server, {
   releaseDanmaku: (token, body) => shop.releaseDanmaku(token, body),
   moderateChat: (text, dataId) => moderator.review(text, dataId),
   chatMute: (playerId) => mutes.current(playerId),
+  onPublish: (event) => overlayCapture.onPublish(event),
 })
 kickAccount = hub.kickAccount
 billing.read = (line) => hub.readDanmaku(line)
 billing.ret = (line) => hub.returnDanmaku(line)
 publishAudience = hub.publishAudience
-broadcastGift = hub.broadcast
+broadcastGift = (event) => {
+  overlayCapture.onGift(event)
+  hub.broadcast(event)
+}
 addContribution = hub.addContribution
 sessionStats = hub.sessionStats
 resetSessionStats = hub.resetSessionStats

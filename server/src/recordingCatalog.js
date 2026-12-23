@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { readJson, writeJsonAtomic } from './atomicJson.js'
+import { overlayPathFor } from './liveOverlayLog.js'
 
 const VIDEO_EXT = new Set(['.flv', '.mp4', '.webm', '.mov'])
 
@@ -29,19 +30,20 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
   const root = path.resolve(recordDir)
 
   function choices() {
-    const value = readJson(choicesFile, { shown: [], titles: {}, marked: [] })
+    const value = readJson(choicesFile, { shown: [], titles: {}, marked: [], overlays: [] })
     const shown = new Set(Array.isArray(value.shown) ? value.shown.filter((item) => typeof item === 'string') : [])
     const titles = value.titles && typeof value.titles === 'object' ? value.titles : {}
     const marked = new Set(Array.isArray(value.marked) ? value.marked.filter((item) => typeof item === 'string') : [])
-    return { shown, titles, marked }
+    const overlays = new Set(Array.isArray(value.overlays) ? value.overlays.filter((item) => typeof item === 'string') : [])
+    return { shown, titles, marked, overlays }
   }
 
-  function saveChoices(shown, titles, marked = choices().marked) {
+  function saveChoices(shown, titles, marked = choices().marked, overlays = choices().overlays) {
     const clean = {}
     for (const [id, title] of Object.entries(titles || {})) {
       if (typeof title === 'string' && title) clean[id] = title
     }
-    writeJsonAtomic(choicesFile, { shown: [...shown], titles: clean, marked: [...marked] })
+    writeJsonAtomic(choicesFile, { shown: [...shown], titles: clean, marked: [...marked], overlays: [...overlays] })
   }
 
   function roleIndexPath(roleId) {
@@ -242,7 +244,7 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       const saved = choices()
       if (shown) saved.shown.add(id)
       else saved.shown.delete(id)
-      saveChoices(saved.shown, saved.titles, saved.marked)
+      saveChoices(saved.shown, saved.titles, saved.marked, saved.overlays)
       return this.list()
     },
     setTitle(id, title) {
@@ -259,7 +261,7 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       const saved = choices()
       if (value) saved.titles[id] = value
       else delete saved.titles[id]
-      saveChoices(saved.shown, saved.titles, saved.marked)
+      saveChoices(saved.shown, saved.titles, saved.marked, saved.overlays)
       return this.list()
     },
     remove(id) {
@@ -271,6 +273,7 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       } catch {
         throw httpError(409, '录像正在使用，暂时不能删除')
       }
+      try { fs.rmSync(overlayPathFor(full), { force: true }) } catch { /* 时间线删不掉不影响录像删除结果 */ }
       const parts = roleParts(id)
       if (parts) {
         const items = readRoleIndex(parts.roleId)
@@ -282,7 +285,8 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       saved.shown.delete(id)
       delete saved.titles[id]
       saved.marked.delete(id)
-      saveChoices(saved.shown, saved.titles, saved.marked)
+      saved.overlays.delete(id)
+      saveChoices(saved.shown, saved.titles, saved.marked, saved.overlays)
       return this.list()
     },
     fileForPublic(id, roleId) {
@@ -329,7 +333,11 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
         saved.marked.delete(fromId)
         saved.marked.add(toId)
       }
-      saveChoices(saved.shown, saved.titles, saved.marked)
+      if (saved.overlays.has(fromId)) {
+        saved.overlays.delete(fromId)
+        saved.overlays.add(toId)
+      }
+      saveChoices(saved.shown, saved.titles, saved.marked, saved.overlays)
       return this.list()
     },
     hasAiMark(id) {
@@ -347,7 +355,24 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       }
       const saved = choices()
       saved.marked.add(id)
-      saveChoices(saved.shown, saved.titles, saved.marked)
+      saveChoices(saved.shown, saved.titles, saved.marked, saved.overlays)
+    },
+    hasLiveOverlay(id) {
+      const parts = roleParts(id)
+      if (parts) return readRoleIndex(parts.roleId)[parts.name]?.liveOverlay === true
+      return choices().overlays.has(id)
+    },
+    setLiveOverlay(id) {
+      const parts = roleParts(id)
+      if (parts) {
+        const items = readRoleIndex(parts.roleId)
+        items[parts.name] = { ...(items[parts.name] || {}), liveOverlay: true, source: items[parts.name]?.source === 'upload' ? 'upload' : 'record' }
+        writeRoleIndex(parts.roleId, items)
+        return
+      }
+      const saved = choices()
+      saved.overlays.add(id)
+      saveChoices(saved.shown, saved.titles, saved.marked, saved.overlays)
     },
     upload(roleId, { filename, bytes }) {
       const ext = path.extname(String(filename || '')).slice(1).toLowerCase()
@@ -384,6 +409,11 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
           fs.mkdirSync(destDir, { recursive: true })
           if (fs.existsSync(dest)) throw new Error('exists')
           fs.renameSync(from, dest)
+          const overlayFrom = overlayPathFor(from)
+          const overlayDest = overlayPathFor(dest)
+          if (fs.existsSync(overlayFrom) && !fs.existsSync(overlayDest)) {
+            try { fs.renameSync(overlayFrom, overlayDest) } catch { /* 时间线留在临时目录时，转换按录像旁边的文件查找 */ }
+          }
           const items = readRoleIndex(roleId)
           const stamp = Number(path.basename(name, '.flv'))
           items[name] = {

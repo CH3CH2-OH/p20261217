@@ -1197,7 +1197,7 @@ test('official live writes a status snapshot that another admin read can see, th
       })
       return
     }
-    if (event.status === 'idle') liveStatus.clear()
+    if (event.status === 'closing' || event.status === 'idle') liveStatus.clear()
   })
   const server = createApp({
     store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], liveStatus, adminUsers: adminUsersFor(root),
@@ -1226,6 +1226,87 @@ test('official live writes a status snapshot that another admin read can see, th
   }
 })
 
+test('closing official live clears the snapshot and admin live reports closing', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const dataDir = path.join(root, 'data')
+  const store = createConfigStore({
+    dataDir,
+    projectRoot: root,
+    now: () => new Date('2026-12-21T05:43:00Z'),
+  })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret', hostName: '正式主播', image: 'https://example.com/role.png', description: '外貌', voice: '声音', persona: '人设', ingestHost: '203.0.113.10',
+  })
+  const roleId = store.createRole().roles[0].id
+  store.saveRole(roleId, { hostName: '正式主播', image: 'https://example.com/role.png', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true })
+  const liveStatus = createLiveStatus({ dataDir })
+  let finishClose
+  const room = createLiveRoom({
+    openSession: async (config) => {
+      config.onProgress?.('正在创建会话')
+      config.onEvent?.({ type: 'session.ready' })
+      return {
+        sessionId: 'sess',
+        ready: async () => {},
+        userText: async () => {},
+        subscribe: () => () => {},
+        close: () => new Promise((resolve) => { finishClose = resolve }),
+      }
+    },
+  })
+  room.subscribe((event) => {
+    if (event.type !== 'live.state' || store.liveSource() === 'tools') return
+    if (event.status === 'starting' || event.status === 'live') {
+      liveStatus.save({
+        status: event.status,
+        hostName: '正式主播',
+        stage: event.stage || '',
+        stages: event.stages || [],
+      })
+      return
+    }
+    if (event.status === 'closing' || event.status === 'idle') liveStatus.clear()
+  })
+  const server = createApp({
+    store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], liveStatus, adminUsers: adminUsersFor(root),
+  })
+  const base = await listen(server)
+  const { headers } = await adminLogin(base)
+  try {
+    const started = await fetch(base + '/api/admin/temp-live', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ source: 'role', roleId, startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
+    })
+    assert.equal(started.status, 200)
+    const stopping = fetch(base + '/api/live', { method: 'DELETE', headers })
+    let closing = null
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      closing = await fetch(base + '/api/admin/live', { headers }).then((response) => response.json())
+      if (room.getState().status === 'closing') break
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.equal(room.getState().status, 'closing')
+    assert.equal(closing.status, 'closing')
+    assert.equal(fs.existsSync(path.join(dataDir, 'liveStatus.json')), false)
+    const watch = await fetch(base + '/api/live').then((response) => response.json())
+    assert.equal(watch.status, 'closing')
+    finishClose()
+    assert.equal((await stopping).status, 200)
+    const idle = await fetch(base + '/api/admin/live', { headers }).then((response) => response.json())
+    assert.equal(idle.status, 'idle')
+  } finally {
+    finishClose?.()
+    server.close()
+  }
+})
+
+test('official live snapshot is cleared when the room starts closing', () => {
+  const index = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  assert.match(index, /event\.status === 'closing' \|\| event\.status === 'idle'/)
+})
+
 test('tools live does not write the official status snapshot', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const dataDir = path.join(root, 'data')
@@ -1251,7 +1332,7 @@ test('tools live does not write the official status snapshot', async () => {
       liveStatus.save({ status: event.status, hostName: '测试主播', stage: event.stage || '', stages: event.stages || [] })
       return
     }
-    if (event.status === 'idle') liveStatus.clear()
+    if (event.status === 'closing' || event.status === 'idle') liveStatus.clear()
   })
   const server = createApp({
     store, adminToken: '', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [], liveStatus, adminUsers: adminUsersFor(root),
