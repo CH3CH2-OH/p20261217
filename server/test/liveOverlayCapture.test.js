@@ -70,6 +70,7 @@ test('the live server starts overlay capture for official recorded broadcasts', 
   assert.equal(source.includes('overlayCapture.onRoomEvent'), true)
   assert.equal(source.includes('overlayCapture.onGift'), true)
   assert.equal(source.includes('onPublish:'), true)
+  assert.equal(source.includes('if (recordBurnEnabled())'), true)
   assert.equal(source.includes('await convertFinishedFlvs'), true)
   assert.equal(source.includes('await markFinishedRecordings'), true)
   assert.equal(source.includes("store.liveSource() !== 'tools'"), true)

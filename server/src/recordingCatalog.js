@@ -196,6 +196,7 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
   }
 
   return {
+    recordDir: root,
     list() {
       return listed()
     },
@@ -221,9 +222,19 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       if (leftover.length) groups.push({ id: 'uncategorized', name: '未分类', kind: 'uncategorized', recordings: leftover })
       return { groups }
     },
+    isBurned(id) {
+      const full = resolveSafe(id)
+      if (!full || !fs.existsSync(full) || !id.toLowerCase().endsWith('.mp4')) return false
+      if (!this.hasAiMark(id)) return false
+      if (fs.existsSync(overlayPathFor(full)) && !this.hasLiveOverlay(id)) return false
+      return true
+    },
+    pendingBurns() {
+      return listed().filter((item) => !this.isBurned(item.id))
+    },
     publicReplays(roleId) {
       const items = roleId ? this.listRole(roleId) : []
-      return items.filter((item) => item.shown).map((item) => ({
+      return items.filter((item) => item.shown && this.isBurned(item.id)).map((item) => ({
         id: item.id,
         url: `/media/recordings/${encodeURIComponent(item.id)}`,
         startedAt: item.startedAt,
@@ -294,6 +305,7 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       if (!full || !fs.existsSync(full)) return null
       const item = listed().find((entry) => entry.id === id)
       if (!item || item.shown !== true) return null
+      if (!this.isBurned(id)) return null
       if (!roleId || item.roleId !== roleId) return null
       return full
     },

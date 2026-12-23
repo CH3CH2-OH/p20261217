@@ -14,6 +14,7 @@ import { createFunloomShop } from './funloomShop.js'
 import { activeOverride, createBroadcastScheduler, currentPlan } from './broadcastSchedule.js'
 import { createRecordingCatalog } from './recordingCatalog.js'
 import { convertFinishedFlvs, markFinishedRecordings } from './recordMp4.js'
+import { recordBurnEnabled } from './recordBurn.js'
 import { createLiveOverlayLog } from './liveOverlayLog.js'
 import { createLiveOverlayCapture } from './liveOverlayCapture.js'
 import { closeQueuedSessions, unlockLiveSessions } from './liveSessions.js'
@@ -42,8 +43,10 @@ const recordDir = path.join(root, 'data', 'recordings')
 const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'data', 'recordingChoices.json') })
 const liveStatus = createLiveStatus({ dataDir: path.join(root, 'data') })
 const avatarsDir = path.join(root, 'data', 'avatars')
-await convertFinishedFlvs({ recordDir, catalog, avatarDir: avatarsDir })
-await markFinishedRecordings({ recordDir, catalog, avatarDir: avatarsDir })
+if (recordBurnEnabled()) {
+  await convertFinishedFlvs({ recordDir, catalog, avatarDir: avatarsDir })
+  await markFinishedRecordings({ recordDir, catalog, avatarDir: avatarsDir })
+}
 const overlayLog = createLiveOverlayLog({ recordDir })
 const overlayCapture = createLiveOverlayCapture({ log: overlayLog })
 function shouldCaptureOverlay() {
@@ -193,9 +196,11 @@ room.subscribe((event) => {
     const streamKey = store.loadGuhwoo().streamKey
     const roleId = store.liveSource() === 'tools' ? '' : store.activeRoleId()
     catalog.archiveFinished({ streamKey, roleId, since: broadcastStartedAt })
-    void convertFinishedFlvs({ recordDir, catalog, avatarDir: avatarsDir }).then(() => (
-      markFinishedRecordings({ recordDir, catalog, avatarDir: avatarsDir })
-    ))
+    if (recordBurnEnabled()) {
+      void convertFinishedFlvs({ recordDir, catalog, avatarDir: avatarsDir }).then(() => (
+        markFinishedRecordings({ recordDir, catalog, avatarDir: avatarsDir })
+      ))
+    }
     broadcastStartedAt = 0
   }
 })
@@ -227,6 +232,8 @@ const server = createApp({
     publishAudience()
   },
   catalog,
+  recordBurn: recordBurnEnabled(),
+  avatarDir: avatarsDir,
   reports,
   mutes,
   danmakuPrefs,

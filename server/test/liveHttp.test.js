@@ -9,6 +9,7 @@ import { createLiveRoom } from '../src/liveRoom.js'
 import { createApp, listen } from '../src/http.js'
 import { attachHub, audienceSnapshot, visibleDanmaku } from '../src/hub.js'
 import { createLiveStatus } from '../src/liveStatus.js'
+import { createRecordingCatalog } from '../src/recordingCatalog.js'
 import { adminLogin, adminUsersFor } from './adminAuth.js'
 
 async function start(viewer = () => null, extra = {}) {
@@ -1456,4 +1457,72 @@ test('an unread ordinary danmaku is charged and an unread SC is refunded', async
   } finally {
     speaker.close()
   }
+})
+
+async function startWithRecordings() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-http-rec-'))
+  const recordDir = path.join(root, 'recordings')
+  const avatarDir = path.join(root, 'avatars')
+  fs.mkdirSync(avatarDir, { recursive: true })
+  const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  store.saveGuhwoo({
+    apiKey: 'gw_live_secret', image: 'https://example.com/a.png', description: '外貌', voice: '声音', persona: '人设', aspectRatio: 'auto', ingestHost: '203.0.113.10',
+  })
+  const roleId = store.createRole().roles.find((role) => role.name === '新角色').id
+  store.saveRole(roleId, {
+    hostName: '主播', image: 'https://example.com/a.png', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true,
+  })
+  const roleDir = path.join(recordDir, 'roles', roleId)
+  fs.mkdirSync(roleDir, { recursive: true })
+  fs.writeFileSync(path.join(roleDir, '1700000000000.flv'), 'flv-bytes')
+  fs.writeFileSync(path.join(roleDir, '1700000000000.overlay.json'), '{"startedAt":1700000000000,"events":[]}\n')
+  const room = createLiveRoom({
+    openSession: async () => ({
+      sessionId: 'sess_1', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {},
+    }),
+  })
+  const server = createApp({
+    store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [],
+    adminUsers: adminUsersFor(root), catalog, avatarDir, recordBurn: false,
+  })
+  const base = await listen(server)
+  const { headers } = await adminLogin(base)
+  return { base, headers, catalog, roleDir, roleId }
+}
+
+test('pending recordings require admin and stay hidden from public replay after burned upload', async () => {
+  const { base, headers, roleDir, roleId } = await startWithRecordings()
+  const flvId = `roles/${roleId}/1700000000000.flv`
+  const mp4Id = `roles/${roleId}/1700000000000.mp4`
+  const denied = await fetch(base + '/api/admin/recordings/pending')
+  assert.equal(denied.status, 401)
+  const pending = await fetch(base + '/api/admin/recordings/pending', { headers })
+  assert.equal(pending.status, 200)
+  const pendingBody = await pending.json()
+  assert.equal(pendingBody.recordings[0].id, flvId)
+  const packed = await fetch(base + '/api/admin/recordings/pack/' + encodeURIComponent(flvId), { headers })
+  assert.equal(packed.status, 200)
+  const pack = await packed.json()
+  assert.equal(pack.files.some((item) => item.name.endsWith('.flv')), true)
+  assert.equal(pack.files.some((item) => item.name.endsWith('.overlay.json')), true)
+  const bad = await fetch(base + '/api/admin/recordings/burned/' + encodeURIComponent(flvId), {
+    method: 'POST', headers: { authorization: headers.authorization }, body: Buffer.from('not-mp4'),
+  })
+  assert.equal(bad.status, 400)
+  assert.equal(fs.existsSync(path.join(roleDir, '1700000000000.flv')), true)
+  const uploaded = await fetch(base + '/api/admin/recordings/burned/' + encodeURIComponent(flvId), {
+    method: 'POST', headers: { authorization: headers.authorization }, body: Buffer.from('....ftypisom'),
+  })
+  assert.equal(uploaded.status, 200)
+  assert.equal((await uploaded.json()).id, mp4Id)
+  assert.equal(fs.existsSync(path.join(roleDir, '1700000000000.flv')), false)
+  assert.equal(fs.existsSync(path.join(roleDir, '1700000000000.overlay.json')), false)
+  const live = await fetch(base + '/api/live')
+  assert.deepEqual((await live.json()).replays, [])
+  const shown = await fetch(base + '/api/admin/recordings/' + encodeURIComponent(mp4Id), {
+    method: 'PUT', headers, body: JSON.stringify({ shown: true }),
+  })
+  assert.equal(shown.status, 200)
 })

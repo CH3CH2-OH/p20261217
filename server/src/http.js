@@ -4,6 +4,9 @@ import path from 'node:path'
 import { activeOverride, currentPlan, formatNextStart, isInsideSchedule, nextBroadcastStart, overrideConflicts, parseDateTime } from './broadcastSchedule.js'
 import { isAllowedOrigin } from './origins.js'
 import { burnAiMark } from './recordMp4.js'
+import { recordBurnEnabled } from './recordBurn.js'
+import { collectRecordPack, replaceBurnedMp4 } from './recordPack.js'
+import { overlayPathFor, readOverlayTimeline } from './liveOverlayLog.js'
 import { createAdminSessions } from './adminSessions.js'
 import { loginIp } from './adminLoginLogs.js'
 
@@ -43,14 +46,14 @@ function readBody(req) {
   })
 }
 
-function readRaw(req, limit) {
+function readRaw(req, limit, tooLarge = '视频需小于 200MB') {
   return new Promise((resolve, reject) => {
     const chunks = []
     let size = 0
     req.on('data', (chunk) => {
       size += chunk.length
       if (size > limit) {
-        reject(Object.assign(new Error('视频需小于 200MB'), { status: 400 }))
+        reject(Object.assign(new Error(tooLarge), { status: 400 }))
         req.destroy()
         return
       }
@@ -198,7 +201,7 @@ function presentSchedule(store, scheduler) {
   }
 }
 
-export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null }) {
+export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null, recordBurn = recordBurnEnabled(), avatarDir = '' }) {
   const sessions = adminUsers ? createAdminSessions({ users: adminUsers }) : null
   function currentAdmin(req) {
     return sessions?.userFor(bearer(req)) || ''
@@ -513,6 +516,49 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
       if (req.method === 'GET' && url.pathname === '/api/admin/recordings') {
         return send(res, 200, catalog?.library(libraryRoles(store)) || { groups: [] })
       }
+      if (req.method === 'GET' && url.pathname === '/api/admin/recordings/pending') {
+        if (!catalog) return send(res, 404, { error: 'not found' })
+        const recordings = catalog.pendingBurns().map((item) => {
+          const full = catalog.fileForAdmin(item.id)
+          const timeline = full ? readOverlayTimeline(full) : null
+          const avatarsUsed = []
+          for (const event of timeline?.events || []) {
+            const name = String(event.avatarUrl || '').replace(/^\/media\/avatars\//, '')
+            if (name && !name.includes('..') && !name.includes('/') && !name.includes('\\') && !avatarsUsed.includes(name)) {
+              avatarsUsed.push(name)
+            }
+          }
+          return {
+            id: item.id,
+            overlay: Boolean(full && fs.existsSync(overlayPathFor(full))),
+            avatars: avatarsUsed,
+          }
+        })
+        return send(res, 200, { recordings })
+      }
+      const recordingPack = '/api/admin/recordings/pack/'
+      if (req.method === 'GET' && url.pathname.startsWith(recordingPack)) {
+        if (!catalog) return send(res, 404, { error: 'not found' })
+        const id = decodeURIComponent(url.pathname.slice(recordingPack.length))
+        const pack = collectRecordPack({ recordDir: catalog.recordDir || '', catalog, avatarDir, id })
+        if (pack.missing.length) return send(res, 409, { error: '导出文件不完整', missing: pack.missing })
+        return send(res, 200, {
+          id,
+          files: pack.files.map((file) => ({ name: file.name, data: fs.readFileSync(file.path).toString('base64') })),
+        })
+      }
+      const recordingBurned = '/api/admin/recordings/burned/'
+      if (req.method === 'POST' && url.pathname.startsWith(recordingBurned)) {
+        if (!catalog) return send(res, 404, { error: 'not found' })
+        const id = decodeURIComponent(url.pathname.slice(recordingBurned.length))
+        try {
+          const bytes = await readRaw(req, 512 * 1024 * 1024, '视频需小于 512MB')
+          const next = replaceBurnedMp4({ recordDir: catalog.recordDir || '', catalog, id, bytes })
+          return send(res, 200, { id: next })
+        } catch (error) {
+          return send(res, error.status || 500, { error: error.message || '替换烧录回放失败' })
+        }
+      }
       const recordingFile = '/api/admin/recordings/file/'
       if (req.method === 'GET' && url.pathname.startsWith(recordingFile)) {
         const id = decodeURIComponent(url.pathname.slice(recordingFile.length))
@@ -568,7 +614,7 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
           const saved = catalog.upload(roleId, { filename, bytes })
           if (saved?.id) {
             const full = catalog.fileForAdmin(saved.id)
-            if (full && burnAiMark(full)) {
+            if (recordBurn && full && burnAiMark(full)) {
               const mp4Id = saved.id.replace(/\.[^.]+$/, '.mp4')
               if (mp4Id !== saved.id) {
                 catalog.replaceId(saved.id, mp4Id)
