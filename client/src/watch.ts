@@ -1075,12 +1075,24 @@ function openSound() {
   })
 }
 
+function keepLiveVideoInline(media: HTMLVideoElement) {
+  media.playsInline = true
+  media.controls = false
+  media.setAttribute('playsinline', '')
+  media.setAttribute('webkit-playsinline', '')
+  media.setAttribute('x5-playsinline', '')
+  media.setAttribute('x5-video-player-type', 'h5')
+  media.setAttribute('x5-video-player-fullscreen', 'false')
+  media.disableRemotePlayback = true
+}
+
 function play(playbackUrl: string) {
   stopPlayback?.()
   let active = true
   stopPlayback = () => { active = false }
   status.textContent = '正在等待画面'
   soundUnlock.disarm()
+  keepLiveVideoInline(video)
   void loadStreamPlayer().then(({ playPlatformStream }) => {
     if (!active || playingUrl !== playbackUrl) return
     const playback = playPlatformStream(video, playbackUrl, {
@@ -1198,6 +1210,19 @@ let roomStatus = ''
 let lobbyReplayKey = ''
 let replayListEpoch = 0
 let exitUrl = ''
+
+function enterLiveStudio() {
+  closeReplayPlayer()
+  for (const stop of stopReplays) stop()
+  stopReplays = []
+  replayListEpoch += 1
+  lobbyReplayKey = ''
+  replayList.replaceChildren()
+  lobby.hidden = true
+  studio.hidden = false
+  boot.hidden = true
+  document.body.classList.remove('is-resting')
+}
 
 function showLobby(body: { status?: string, aspectRatio?: string, hostName?: string, nextStart?: string | null, replayUrl?: string | null, exitUrl?: string | null, replays?: { url: string, startedAt?: string, title?: string, seconds?: number, kind?: string }[], records?: { startedAt: string, endedAt: string, seconds: number, viewers?: number, chats?: number }[] }) {
   exitUrl = watchReturnUrl(body.exitUrl, location.origin)
@@ -1436,6 +1461,7 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
       clearLiveRoom()
       restoreLiveRoom(event)
     }
+    if (onAir) enterLiveStudio()
     roomStatus = event.status || ''
     live = event.status === 'live' && Boolean(event.playbackUrl)
     if (live && event.playbackUrl && playingUrl !== event.playbackUrl) {

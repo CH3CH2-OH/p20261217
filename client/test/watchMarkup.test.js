@@ -61,6 +61,25 @@ test('watch live room width follows the screen instead of viewport height', () =
   assert.match(css, /body\.watch\s+#studio\s+\.stage\s*,\s*body\.watch\s+#studio\s+\.stage\[data-aspect="16:9"\]\s*\{[^}]*margin:\s*0/)
 })
 
+test('going live reveals the studio and stops lobby replays before the live video plays', () => {
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+  const handler = script.slice(script.indexOf("if (event.type === 'live.state')"), script.indexOf('function connect()'))
+  const enterAt = handler.indexOf('enterLiveStudio()')
+  const playAt = handler.indexOf('play(event.playbackUrl)')
+  assert.equal(enterAt >= 0 && playAt > enterAt, true)
+  const enter = script.slice(script.indexOf('function enterLiveStudio'), script.indexOf('function enterLiveStudio') + 700)
+  assert.match(enter, /studio\.hidden\s*=\s*false/)
+  assert.match(enter, /lobby\.hidden\s*=\s*true/)
+  assert.match(enter, /closeReplayPlayer\(/)
+  assert.match(enter, /stopReplays/)
+  const play = script.slice(script.indexOf('function keepLiveVideoInline'), script.indexOf('function formatDuration'))
+  assert.match(play, /webkit-playsinline/)
+  assert.match(play, /x5-video-player-type/)
+  assert.match(play, /x5-video-player-fullscreen/)
+  assert.match(css, /body\.watch\s+#studio\s+\.stage\s+video\s*\{[^}]*pointer-events:\s*none/)
+})
+
 test('watch player keeps a full size from the room bar to the screen bottom before the picture loads', () => {
   const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
   const html = fs.readFileSync(new URL('../watch.html', import.meta.url), 'utf8')

@@ -1006,6 +1006,7 @@ body.watch #studio .stage video {
   max-height: none;
   object-fit: cover;
   object-position: center top;
+  pointer-events: none;
 }
 body.watch #studio .ai-mark {
   position: absolute;
