@@ -12,6 +12,19 @@ function points(value) {
   return [...value].length
 }
 
+function speakableNickname(name) {
+  const value = String(name || '').trim()
+  if (!value) return '这位观众'
+  if ([...value].length > 16) return '这位观众'
+  if (!/[\p{L}\p{N}]/u.test(value)) return '这位观众'
+  if (/https?:|www\.|\d{7,}/i.test(value)) return '这位观众'
+  return value
+}
+
+function ordinaryChat(message) {
+  return message?.from !== 'character' && !['blue', 'green', 'yellow', 'red'].includes(message?.tier)
+}
+
 function configured(config) {
   const personaOk = config?.brain === 'none' || config?.persona
   return Boolean(config?.apiKey && config.image && config.description && config.voice && personaOk && config.ingestHost && config.streamKey)
@@ -21,7 +34,7 @@ function emptyMonitor() {
   return { whepUrl: null, rtmp: [], warning: null, billedSeconds: null, image: null }
 }
 
-export function createLiveRoom({ openSession, now = () => Date.now(), schedule = (fn, ms) => setTimeout(fn, ms), cancel = (id) => clearTimeout(id), wait = (ms) => new Promise((resolve) => schedule(resolve, ms)), dialoguePolicy = 'latest', hostName = () => '', onRead = async () => {}, onReturn = () => {}, playbackPath = '/media/live.flv', onSession = () => {}, onSessionReleased = () => {}, faceRules = () => null }) {
+export function createLiveRoom({ openSession, now = () => Date.now(), schedule = (fn, ms) => setTimeout(fn, ms), cancel = (id) => clearTimeout(id), wait = (ms) => new Promise((resolve) => schedule(resolve, ms)), dialoguePolicy = 'latest', hostName = () => '', onRead = async () => {}, onReturn = () => {}, onSettled = null, playbackPath = '/media/live.flv', onSession = () => {}, onSessionReleased = () => {}, faceRules = () => null }) {
   function characterName() {
     const name = String(hostName() || '').trim()
     return name || '主播'
@@ -54,11 +67,12 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
         text: String(line.text || ''),
         ...(line.id ? { id: line.id } : {}),
       }
-      await onRead(line)
-      await handle.userText(line.text, line.nickname)
+      if (!['blue', 'green', 'yellow', 'red'].includes(line.tier)) await onRead(line)
+      await handle.userText(line.text, speakableNickname(line.nickname))
       pendingRound = { viewerText: String(line.text || ''), replyText: '' }
     },
     onReturn,
+    onSettled: (line) => Promise.resolve(typeof onSettled === 'function' ? onSettled(line) : onRead(line)).catch(() => {}),
   })
 
   function emit(event) {
@@ -68,7 +82,13 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
     emit({ type: 'live.state', ...publicState() })
   }
   function rememberChat(message) {
-    chats = [...chats, message].slice(-50)
+    chats = [...chats, message]
+    const ordinary = chats.filter(ordinaryChat)
+    while (ordinary.length > 50) {
+      const dropped = ordinary.shift()
+      chats = chats.filter((item) => item !== dropped)
+      if (dropped?.id) emit({ type: 'chat.removed', id: dropped.id })
+    }
   }
   function publicState() {
     return { status, sessionId, playbackUrl: status === 'live' ? playbackPath : null, caption, replyTo: caption ? replying : null, chats, stages, stage: stages.at(-1)?.text || '' }
@@ -317,6 +337,7 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
           tier: tone,
           seconds: duration,
           sentAt: now(),
+          from: 'viewer',
         })
       }
     },

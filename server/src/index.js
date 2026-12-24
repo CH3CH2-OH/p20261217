@@ -28,11 +28,13 @@ import { createTencentModeratorFromStore } from './tencentModeration.js'
 import { createLiveStatus } from './liveStatus.js'
 import { createAdminUsers } from './adminUsers.js'
 import { createAdminLoginLogs } from './adminLoginLogs.js'
+import { createViewerActivity } from './viewerActivity.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
 const adminUsers = createAdminUsers({ file: path.join(root, 'data', 'adminUsers.json') })
 const adminLoginLogs = createAdminLoginLogs({ file: path.join(root, 'data', 'adminLoginLogs.json') })
+const viewerActivity = createViewerActivity({ file: path.join(root, 'data', 'viewerActivity.json') })
 const gateway = createGuhwooGateway({
   fetch: globalThis.fetch,
   connectSocket(url) {
@@ -88,7 +90,8 @@ const room = createLiveRoom({
   onSession: (sessionId) => store.rememberLiveSession('official', sessionId),
   onSessionReleased: (sessionId) => store.forgetLiveSession('official', sessionId),
   onRead: (line) => billing.read(line),
-  onReturn: (line) => { Promise.resolve(billing.ret(line)).catch(() => {}) },
+  onSettled: (line) => billing.read(line),
+  onReturn: (line, reason) => { Promise.resolve(billing.ret(line, reason)).catch(() => {}) },
   openSession: (config) => {
     const liveScenes = store.prepareLiveScenes()
     if (config.gender !== '男' && config.gender !== '女') {
@@ -137,17 +140,25 @@ const avatars = createAvatarStore({ dir: avatarsDir })
 const funloomLogin = createFunloomLogin(store, {
   viewersFile: path.join(root, 'data', 'viewers.json'),
   onReplaced: (id) => kickAccount(id),
+  onLogin: (profile) => viewerActivity.recordLogin(profile),
   avatarStore: avatars,
 })
 await funloomLogin.localizeSavedAvatars()
+viewerActivity.seed(funloomLogin.listPlayers())
+viewerActivity.prune()
+setInterval(() => viewerActivity.prune(), 60 * 60 * 1000).unref()
 let broadcastGift = () => {}
 let addContribution = () => {}
 const shop = createFunloomShop(store, funloomLogin, {
   productsFile: path.join(root, 'data', 'products.json'),
+  holdsFile: path.join(root, 'data', 'danmakuHolds.json'),
   allowedOrigins,
   broadcast: (event) => broadcastGift(event),
   onContribution: (entry) => addContribution(entry.playerId, entry.amount),
+  onSpend: (entry) => viewerActivity.recordSpend(entry),
 })
+await shop.recoverHolds()
+setInterval(() => { shop.recoverHolds().catch(() => {}) }, 15000).unref()
 const scheduler = createBroadcastScheduler({
   loadSchedule: () => store.loadSchedule(),
   getStatus: () => room.getState().status,
@@ -223,6 +234,7 @@ const server = createApp({
   avatars,
   adminUsers,
   adminLoginLogs,
+  viewerActivity,
   shop,
   scheduler,
   onScheduleSaved: () => {
@@ -257,10 +269,11 @@ const hub = attachHub(server, {
   moderateChat: (text, dataId) => moderator.review(text, dataId),
   chatMute: (playerId) => mutes.current(playerId),
   onPublish: (event) => overlayCapture.onPublish(event),
+  onSpend: (entry) => viewerActivity.recordSpend(entry),
 })
 kickAccount = hub.kickAccount
 billing.read = (line) => hub.readDanmaku(line)
-billing.ret = (line) => hub.returnDanmaku(line)
+billing.ret = (line, reason) => hub.returnDanmaku(line, reason)
 publishAudience = hub.publishAudience
 broadcastGift = (event) => {
   overlayCapture.onGift(event)

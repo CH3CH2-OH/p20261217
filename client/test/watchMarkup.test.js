@@ -185,7 +185,7 @@ test('watch and admin pages open separately, and the watch page is a phone colum
   assert.match(admin, /id="tab-roles"/)
   assert.match(admin, /id="tab-room"/)
   assert.match(admin, /id="tab-basic"/)
-  assert.match(admin, /id="tab-tools"/)
+  assert.equal(admin.includes('id="tab-tools"'), false)
   assert.match(admin, /id="tab-products"/)
   assert.match(admin, /id="tab-reports"/)
 })
@@ -214,6 +214,18 @@ test('role editor replay list loads recorded videos for that role', () => {
   assert.match(script, /uploadRoleRecording/)
   assert.equal(script.includes('replays: editorReplays'), false)
   assert.match(api, /\/api\/admin\/roles\/\$\{encodeURIComponent\(roleId\)\}\/recordings/)
+})
+
+test('role editor off-air replays list only uploaded videos and put upload on the title row', () => {
+  const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+  const block = admin.slice(admin.indexOf('<h3>关播回放</h3>') - 80, admin.indexOf('id="role-replays"'))
+  assert.match(block, /class="role-block-head"/)
+  assert.match(block, /id="role-add-replay"/)
+  assert.match(script, /source === 'upload'/)
+  assert.match(script, /editorReplays = \(body.recordings \|\| \[\]\)\.filter/)
+  assert.match(css, /\.role-block-head #role-add-replay/)
 })
 
 test('admin has a replay library tab and the basic page no longer lists recordings', () => {
@@ -252,9 +264,10 @@ test('admin mp4 replay cards wait for a tap before creating a video player', () 
 test('admin opens on the roles tab', () => {
   const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
   assert.match(admin, /id="tab-roles"[^>]*aria-selected="true"/)
-  assert.match(admin, /id="tab-tools"[^>]*aria-selected="false"/)
+  assert.match(admin, /id="tab-basic"[^>]*aria-selected="false"/)
   assert.match(admin, /id="panel-roles" role="tabpanel">/)
-  assert.match(admin, /id="panel-tools" role="tabpanel" hidden>/)
+  assert.match(admin, /id="panel-basic" role="tabpanel" hidden>/)
+  assert.equal(admin.includes('id="panel-tools"'), false)
 })
 
 test('admin role form can edit the public ingest port', () => {
@@ -284,6 +297,21 @@ test('products tab uses the same board layout as roles', () => {
   assert.match(admin, /class="product-head"/)
   assert.match(admin, /id="product-rows" class="product-cards"/)
   assert.match(script, /product-card/)
+})
+
+test('products tab caches the loaded list and refreshes only from the refresh button', () => {
+  const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const api = fs.readFileSync(new URL('../src/api.js', import.meta.url), 'utf8')
+  assert.match(admin, /id="refresh-products"/)
+  assert.match(admin, /刷新道具/)
+  const tab = script.slice(script.indexOf("tabProducts.addEventListener('click'"), script.indexOf("tabReports.addEventListener('click'"))
+  assert.match(tab, /productsLoaded/)
+  assert.match(tab, /loadProducts/)
+  assert.match(script, /refresh-products/)
+  assert.match(script, /refreshProducts/)
+  assert.match(api, /refreshProducts/)
+  assert.match(api, /\/api\/admin\/products\/refresh/)
 })
 
 test('admin can toggle local burn and open the burn tab', () => {
@@ -319,6 +347,15 @@ test('replay library cards can export burn files', () => {
   assert.match(script, /zipUrl/)
 })
 
+test('burn import accepts the library export zip', () => {
+  const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  assert.match(admin, /id="burn-import"[^>]*accept="\.zip"/)
+  assert.match(admin, /导入压缩包/)
+  assert.match(script, /已识别回放元数据/)
+  assert.match(script, /缺回放元数据/)
+})
+
 test('burn tab starts and pauses one clip at a time', () => {
   const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
   const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
@@ -330,6 +367,31 @@ test('burn tab starts and pauses one clip at a time', () => {
   assert.match(script, /dataset.action = 'pause'/)
   assert.match(api, /startBurn: \(id\)/)
   assert.match(api, /pauseBurn: \(id\)/)
+})
+
+test('burn download mp4 stays disabled until the clip is burned', () => {
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+  const render = script.slice(script.indexOf('function renderBurn'), script.indexOf('async function refreshBurn'))
+  const click = script.slice(script.indexOf("burnList.addEventListener('click'"), script.indexOf("libraryGroups.addEventListener('change'"))
+  assert.match(render, /download\.disabled = item\.status !== 'done'/)
+  assert.match(click, /if \(button\.disabled\) return/)
+  assert.match(css, /\.burn-actions button:disabled/)
+})
+
+test('burn tab can select all clips and delete the selection', () => {
+  const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const burn = admin.slice(admin.indexOf('id="panel-burn"'), admin.indexOf('id="panel-products"'))
+  const render = script.slice(script.indexOf('function renderBurn'), script.indexOf('async function refreshBurn'))
+  assert.match(burn, /id="burn-select-all"/)
+  assert.match(burn, />全选</)
+  assert.match(burn, /id="burn-delete-selected"/)
+  assert.equal(render.includes("textContent = '导出'"), false)
+  assert.match(render, /burn-select/)
+  assert.match(render, /selectedBurnIds/)
+  assert.match(script, /burnSelectAll/)
+  assert.match(script, /删除选中的/)
 })
 
 test('library export saves flv recordings from the downloaded bytes', () => {
@@ -350,6 +412,22 @@ test('replay library uses the same board layout as roles', () => {
   assert.match(script, /library-actions/)
   assert.match(css, /\.library-card \{/)
   assert.match(css, /body\.admin \.replay-library/)
+})
+
+test('replay library can select all videos and delete the selection', () => {
+  const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const library = admin.slice(admin.indexOf('id="panel-library"'), admin.indexOf('id="panel-burn"'))
+  const render = script.slice(script.indexOf('function renderLibrary'), script.indexOf('async function downloadAdminFile'))
+  assert.match(library, /id="library-select-all"/)
+  assert.match(library, />全选</)
+  assert.match(library, /id="library-delete-selected"/)
+  assert.equal(render.includes('保存标题'), false)
+  assert.equal(render.includes("textContent = video.shown ? '取消显示' : '显示'"), false)
+  assert.match(render, /library-select/)
+  assert.match(script, /librarySelectAll/)
+  assert.match(script, /deleteRecording/)
+  assert.match(script, /删除选中的/)
 })
 
 test('room start asks for a temporary live window', () => {
@@ -405,19 +483,29 @@ test('role editor saves digital human config on that role', () => {
   assert.match(script, /idlePrompt: roleIdlePromptInput\(\)\.value/)
 })
 
-test('tools form saves ingest settings rather than a shared role card', () => {
+test('basic tab holds funloom login and ingest settings after the tools tab is removed', () => {
   const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
-  const tools = admin.slice(admin.indexOf('id="panel-tools"'), admin.indexOf('id="panel-products"'))
-  assert.match(tools, /保存收流设置/)
-  assert.match(tools, /name="ingestHost"/)
-  assert.match(tools, /name="ingestPort"/)
-  assert.equal(tools.includes('保存测试配置'), false)
-  assert.equal(tools.includes('保存角色'), false)
-  assert.equal(tools.includes('name="published"'), false)
-  assert.equal(tools.includes('name="active"'), false)
-  assert.equal(tools.includes('当前在播'), false)
-  assert.equal(tools.includes('id="start"'), false)
-  assert.equal(tools.includes('临场操作'), false)
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const basic = admin.slice(admin.indexOf('id="panel-basic"'), admin.indexOf('id="panel-library"'))
+  assert.equal(admin.includes('id="tab-tools"'), false)
+  assert.equal(admin.includes('id="panel-tools"'), false)
+  assert.equal(admin.includes('>Tools</button>'), false)
+  assert.match(basic, /id="funloom"/)
+  assert.match(basic, /Funloom 登录/)
+  assert.match(basic, /保存登录参数/)
+  assert.match(basic, /id="guhwoo"/)
+  assert.match(basic, /保存收流设置/)
+  assert.match(basic, /name="ingestHost"/)
+  assert.match(basic, /name="ingestPort"/)
+  assert.equal(basic.includes('保存测试配置'), false)
+  assert.equal(basic.includes('保存角色'), false)
+  assert.equal(basic.includes('name="published"'), false)
+  assert.equal(basic.includes('name="active"'), false)
+  assert.equal(basic.includes('当前在播'), false)
+  assert.equal(basic.includes('id="start"'), false)
+  assert.equal(basic.includes('临场操作'), false)
+  assert.equal(script.includes('#tab-tools'), false)
+  assert.equal(script.includes('#panel-tools'), false)
 })
 
 test('role editor phone can run a private tiered live test', () => {
@@ -467,20 +555,19 @@ test('watch live room keeps shared classes for the admin phone', () => {
 
 test('basic settings hold official and test guhwoo keys', () => {
   const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
-  const basic = admin.slice(admin.indexOf('id="panel-basic"'), admin.indexOf('id="panel-tools"'))
-  const tools = admin.slice(admin.indexOf('id="panel-tools"'), admin.indexOf('id="panel-products"'))
+  const basic = admin.slice(admin.indexOf('id="panel-basic"'), admin.indexOf('id="panel-library"'))
   assert.match(basic, /name="officialApiKey"/)
   assert.match(basic, /name="testApiKey"/)
   assert.match(basic, /id="unlock-lives"/)
   assert.match(basic, /解锁所有直播/)
   assert.match(basic, /已保存时留空表示不修改/)
-  assert.equal(tools.includes('name="apiKey"'), false)
+  assert.equal(basic.includes('name="apiKey"'), false)
 })
 
 test('basic settings drop legacy auto schedule and keep guhwoo keys', () => {
   const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
   const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
-  const basic = admin.slice(admin.indexOf('id="panel-basic"'), admin.indexOf('id="panel-tools"'))
+  const basic = admin.slice(admin.indexOf('id="panel-basic"'), admin.indexOf('id="panel-library"'))
   assert.equal(basic.includes('自动开关播'), false)
   assert.equal(basic.includes('开播时间安排表'), false)
   assert.equal(basic.includes('name="enabled"'), false)
@@ -519,6 +606,16 @@ test('admin phone live room fills the scaled canvas like the watch page', () => 
   assert.match(css, /\.watch-embed\s+\.watch-studio[\s\S]*?min-height:\s*100%/)
   assert.match(css, /\.watch-embed\s+\.watch-studio\s+\.stage[\s\S]*?min-height:\s*100%/)
   assert.equal(/:is\(body\.watch,\s*\.watch-embed\)\s+\.watch-studio\s*\{[^}]*min-height:\s*100dvh/.test(css), false)
+})
+
+test('role test phone keeps the scaled live room pinned and unscrollable', () => {
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  assert.match(css, /\.watch-embed\s*\{[^}]*overflow:\s*clip/)
+  assert.match(css, /\.watch-embed-canvas\s*\{[^}]*position:\s*absolute/)
+  assert.match(css, /#role-test-live\s+\.watch-studio\s+\.stage\s+video\s*\{[^}]*top:\s*var\(--watch-room-bar\)/)
+  assert.match(script, /embed\.scrollTop = 0/)
+  assert.match(script, /embed\.scrollLeft = 0/)
 })
 
 test('watch chat send builds a request key without secure-context randomUUID', () => {
@@ -581,12 +678,63 @@ test('clicking a public chat line opens the danmaku report sheet', () => {
   assert.match(script, /requireLogin\(\)/)
 })
 
+test('ordinary public lines keep their own fifty slots and SC stays pinned', () => {
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const add = script.slice(script.indexOf('function addScreen'), script.indexOf('function paintLiveMute'))
+  assert.match(add, /ordinary/)
+  assert.match(add, /50/)
+  assert.equal(add.includes('screenList.children.length > 50'), false)
+})
+
+test('watch page reuses one toast under the room bar for viewer notices', () => {
+  const html = fs.readFileSync(new URL('../watch.html', import.meta.url), 'utf8')
+  const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const roleTest = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+  assert.match(html, /id="watch-toast"/)
+  assert.match(admin, /id="rt-watch-toast"/)
+  assert.match(script, /function showWatchToast/)
+  assert.match(script, /1500/)
+  assert.match(script, /你的 SC 已超过置顶时限并被移除，花费的 \$\{/)
+  assert.match(script, /直播已结束，你的 SC 未完成回复，\$\{/)
+  assert.match(roleTest, /function showWatchToast/)
+  assert.match(css, /\.watch-toast/)
+  assert.match(css, /watch-room-bar/)
+  assert.match(css, /is-leaving/)
+  const toast = script.slice(script.indexOf('function showWatchToast'), script.indexOf('function showWatchToast') + 700)
+  assert.match(toast, /watch-toast|watchToast/)
+  assert.equal(toast.includes('createElement'), false)
+})
+
+test('SC is marked replied only after the host finishes that reply', () => {
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const note = script.slice(script.indexOf('function noteReply'), script.indexOf('function finishReply'))
+  const finish = script.slice(script.indexOf('function finishReply'), script.indexOf('function returnMine'))
+  const caption = script.slice(script.indexOf('function showCaption'), script.indexOf('function onRoomEvent'))
+  assert.match(note, /replying/)
+  assert.equal(note.includes("status = 'replied'"), false)
+  assert.match(finish, /status === 'replying'/)
+  assert.match(finish, /replied/)
+  assert.match(caption, /finishReply\(\)/)
+})
+
 test('host lines on the public screen cannot be selected for reporting', () => {
   const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
   const click = script.slice(script.indexOf("screenList.addEventListener('click'"), script.indexOf("reportChip.addEventListener('click'"))
   assert.match(script, /dataset\.from/)
   assert.match(click, /dataset\.from === 'character'/)
   assert.match(click, /hideReportChip\(\)/)
+})
+
+test('host replies on the public screen are not added as ordinary or SC danmaku', () => {
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const add = script.slice(script.indexOf('function addDanmaku'), script.indexOf('function keepChipInView'))
+  const restore = script.slice(script.indexOf('function restoreLiveRoom'), script.indexOf('function hideReportChip'))
+  const chat = script.slice(script.indexOf("if (event.type === 'chat')"), script.indexOf("if ((event.type === 'chat.removed'"))
+  assert.match(add, /from === 'character'/)
+  assert.match(restore, /from: line\.from/)
+  assert.match(chat, /from: event\.from/)
 })
 
 test('replied my SC cards swipe left to reveal delete', () => {
@@ -787,6 +935,8 @@ test('products tab shows loading until the list loads', () => {
   assert.match(script, /productsLoading/)
   assert.match(script, /productsLoading\.hidden = false/)
   assert.match(script, /productsLoading\.hidden = true/)
+  const save = script.slice(script.indexOf("saveProducts.addEventListener('click'"), script.indexOf('const secretMask'))
+  assert.equal(save.includes('loadProducts()'), false)
 })
 
 test('room start and stop confirm show progress instead of freezing the dialog', () => {
@@ -1022,7 +1172,7 @@ test('face cards show switch rules only when there are two or more faces', () =>
 
 test('basic settings can save tencent content safety keys', () => {
   const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
-  const basic = admin.slice(admin.indexOf('id="panel-basic"'), admin.indexOf('id="panel-tools"'))
+  const basic = admin.slice(admin.indexOf('id="panel-basic"'), admin.indexOf('id="panel-library"'))
   const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
   assert.match(basic, /id="tms"/)
   assert.match(basic, /腾讯云内容安全/)
@@ -1085,7 +1235,7 @@ test('live room and off-air pages put a back mark left of the title', () => {
 test('basic settings can save the watch page return address', () => {
   const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
   const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
-  const basic = admin.slice(admin.indexOf('id="panel-basic"'), admin.indexOf('id="panel-tools"'))
+  const basic = admin.slice(admin.indexOf('id="panel-basic"'), admin.indexOf('id="panel-library"'))
   assert.match(basic, /name="exitUrl"/)
   assert.match(basic, /返回地址/)
   assert.match(script, /exitUrl/)
@@ -1172,12 +1322,33 @@ test('admin accounts tab lists login records', () => {
   assert.match(script, /失败/)
 })
 
+test('admin has a users tab for viewer spend details', () => {
+  const html = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  assert.match(html, /id="tab-users"/)
+  assert.match(html, /id="panel-users"/)
+  assert.match(html, />用户</)
+  assert.match(html, /id="viewer-rows"/)
+  assert.match(script, /listViewers/)
+  assert.match(script, /lastLoginAt/)
+  assert.match(script, /loginBalance/)
+  assert.match(script, /登录时/)
+  assert.match(script, /普通弹幕/)
+  assert.match(script, /刷新/)
+  assert.match(script, /refreshViewer/)
+  assert.match(script, /当前/)
+  assert.match(script, /user\.days/)
+  assert.match(script, /day\.day/)
+})
+
 test('admin opens on a login form and has an accounts tab', () => {
   const html = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
   const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
   assert.match(html, /id="admin-login"/)
   assert.match(html, /id="tab-accounts"/)
+  assert.match(html, /id="tab-accounts"[^>]*>管理员</)
   assert.match(html, /id="panel-accounts"/)
+  assert.match(html, /<h2>管理员<\/h2>/)
   assert.match(html, /账户或密码不正确/)
   assert.match(script, /live\.admin\.session/)
   assert.match(script, /\/api\/admin\/login/)

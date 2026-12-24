@@ -47,6 +47,62 @@ test('login config exposes browser fields and hides the secret', () => {
   assert.equal(JSON.stringify(config).includes('fls_secretvalue'), false)
 })
 
+test('exchange records the wallet balance at login', async () => {
+  const seen = []
+  const login = createFunloomLogin(savedStore(), {
+    onLogin(profile) { seen.push(profile) },
+    createClient() {
+      return {
+        auth: {
+          async exchangeCode() {
+            return { link: { funloomUserId: 'user-1' }, profileAccessToken: 'profile-token' }
+          },
+          async getUserProfile() {
+            return { nickname: '小明', avatarUrl: '' }
+          },
+        },
+        wallet: {
+          async getBalance(request) {
+            assert.equal(request.funloomUserId, 'user-1')
+            return { balance: 1821, currency: 'diamonds' }
+          },
+        },
+      }
+    },
+  })
+  await login.exchange({ code: 'auth-code', externalUserId: 'viewer-abcdef12' })
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].id, 'user-1')
+  assert.equal(seen[0].loginBalance, 1821)
+})
+
+test('login still succeeds when the wallet balance cannot be read', async () => {
+  const seen = []
+  const login = createFunloomLogin(savedStore(), {
+    onLogin(profile) { seen.push(profile) },
+    createClient() {
+      return {
+        auth: {
+          async exchangeCode() {
+            return { link: { funloomUserId: 'user-1' }, profileAccessToken: 'profile-token' }
+          },
+          async getUserProfile() {
+            return { nickname: '小明', avatarUrl: '' }
+          },
+        },
+        wallet: {
+          async getBalance() {
+            throw new Error('fetch failed')
+          },
+        },
+      }
+    },
+  })
+  const profile = await login.exchange({ code: 'auth-code', externalUserId: 'viewer-abcdef12' })
+  assert.equal(profile.nickname, '小明')
+  assert.equal(seen[0].loginBalance, null)
+})
+
 test('exchange returns the Funloom nickname and avatar', async () => {
   const login = createFunloomLogin(savedStore(), {
     avatarStore: localAvatars(),

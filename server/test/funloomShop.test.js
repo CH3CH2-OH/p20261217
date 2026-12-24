@@ -11,18 +11,21 @@ import { createApp, listen } from '../src/http.js'
 import { attachHub } from '../src/hub.js'
 import { adminLogin, adminUsersFor } from './adminAuth.js'
 
-function fixture(client) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
-  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
-  store.saveFunloom({
-    appId: 'app-1',
-    appSecret: 'fls_secretvalue',
-    apiBaseUrl: 'http://neo.kurangames.cn',
-    frontendBaseUrl: 'http://neo.kurangames.cn/funloom',
-    hostOrigin: '',
-  })
-  const events = []
-  const contributions = []
+function fixture(client, extra = {}) {
+  const root = extra.root || fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = extra.store || createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  if (!extra.store) {
+    store.saveFunloom({
+      appId: 'app-1',
+      appSecret: 'fls_secretvalue',
+      apiBaseUrl: 'http://neo.kurangames.cn',
+      frontendBaseUrl: 'http://neo.kurangames.cn/funloom',
+      hostOrigin: '',
+    })
+  }
+  const events = extra.events || []
+  const contributions = extra.contributions || []
+  const spends = extra.spends || []
   const shop = createFunloomShop(store, {
     viewer(token) {
       if (token === 'token-1') return { id: 'user-1', nickname: '小明', avatarUrl: 'https://cdn.example/a.png' }
@@ -30,12 +33,16 @@ function fixture(client) {
     },
   }, {
     productsFile: path.join(root, 'data', 'products.json'),
+    holdsFile: extra.holdsFile === undefined ? path.join(root, 'data', 'danmakuHolds.json') : extra.holdsFile,
     allowedOrigins: ['http://localhost:5173'],
     broadcast(event) { events.push(event) },
     onContribution(entry) { contributions.push(entry) },
+    onSpend(entry) { spends.push(entry) },
+    wait: extra.wait || (async () => {}),
+    retryDelays: extra.retryDelays || [0, 0],
     createClient() { return client },
   })
-  return { shop, events, contributions, file: path.join(root, 'data', 'products.json') }
+  return { shop, events, contributions, spends, file: path.join(root, 'data', 'products.json'), root, store }
 }
 
 function catalogClient(extra = {}) {
@@ -47,6 +54,20 @@ function catalogClient(extra = {}) {
     ...extra,
   }
 }
+
+test('admin can read a viewer KK balance by Funloom user id', async () => {
+  const asked = []
+  const { shop } = fixture(catalogClient({
+    wallet: {
+      async getBalance(request) {
+        asked.push(request)
+        return { balance: 1821, currency: 'diamonds' }
+      },
+    },
+  }))
+  assert.equal(await shop.balanceFor('user-1'), 1821)
+  assert.deepEqual(asked, [{ funloomUserId: 'user-1' }])
+})
 
 test('save shelves a known item and public list hides the rest', async () => {
   const { shop } = fixture(catalogClient())
@@ -66,24 +87,95 @@ test('failed platform read does not change the product file', async () => {
     appId: 'app-1', appSecret: 'fls_secretvalue', apiBaseUrl: 'http://neo.kurangames.cn', frontendBaseUrl: 'http://neo.kurangames.cn/funloom', hostOrigin: '',
   })
   const file = path.join(root, 'data', 'products.json')
-  let fail = false
   const shop = createFunloomShop(store, { viewer() { return null } }, {
     productsFile: file,
     allowedOrigins: ['http://localhost:5173'],
     createClient() {
       return {
         app: { async getConfig() {
-          if (fail) throw new FunloomApiError({ status: 500, code: 'LLM_FAILED', message: 'down' })
-          return { items: [{ itemId: 'rose', name: '玫瑰', exchangePrice: 10 }] }
+          throw new FunloomApiError({ status: 500, code: 'LLM_FAILED', message: 'down' })
         } },
       }
     },
   })
+  await assert.rejects(shop.save({ items: [{ itemId: 'rose', emoji: '🌹', enabled: true }] }), (error) => error.status === 502 && error.message === 'Funloom 请求失败，请重试')
+  assert.equal(fs.existsSync(file), false)
+})
+
+test('cached catalog lists and saves without calling Funloom again', async () => {
+  let calls = 0
+  let fail = false
+  const { shop, file } = fixture({
+    app: { async getConfig() {
+      calls += 1
+      if (fail) throw new FunloomApiError({ status: 500, code: 'LLM_FAILED', message: 'down' })
+      return { items: [{ itemId: 'rose', name: '玫瑰', exchangePrice: 10 }] }
+    } },
+  })
+  const first = await shop.adminList()
+  assert.equal(first.items[0].name, '玫瑰')
+  assert.equal(calls, 1)
+  fail = true
+  const again = await shop.adminList()
+  assert.equal(again.items[0].name, '玫瑰')
+  const saved = await shop.save({ items: [{ itemId: 'rose', emoji: '🌹', enabled: true, seconds: 60 }] })
+  assert.equal(saved.items[0].enabled, true)
+  assert.equal(saved.items[0].seconds, 60)
+  assert.deepEqual(await shop.publicList(), { items: [{ itemId: 'rose', name: '玫瑰', exchangePrice: 10, seconds: 60, emoji: '🌹' }] })
+  assert.equal(calls, 1)
+  const stored = JSON.parse(fs.readFileSync(file, 'utf8'))
+  assert.equal(stored.platform[0].name, '玫瑰')
+  assert.equal(stored.items[0].enabled, true)
+})
+
+test('refresh reloads Funloom items and a failed refresh keeps the cached catalog', async () => {
+  let calls = 0
+  let fail = false
+  let name = '玫瑰'
+  const { shop, file } = fixture({
+    app: { async getConfig() {
+      calls += 1
+      if (fail) throw new FunloomApiError({ status: 500, code: 'LLM_FAILED', message: 'down' })
+      return { items: [{ itemId: 'rose', name, exchangePrice: 10 }] }
+    } },
+  })
   await shop.save({ items: [{ itemId: 'rose', emoji: '🌹', enabled: true }] })
+  name = '红玫瑰'
+  const refreshed = await shop.refresh()
+  assert.equal(refreshed.items[0].name, '红玫瑰')
+  assert.equal(refreshed.items[0].enabled, true)
+  assert.equal(calls, 2)
   const before = fs.readFileSync(file, 'utf8')
   fail = true
-  await assert.rejects(shop.save({ items: [] }), (error) => error.status === 502 && error.message === 'Funloom 请求失败，请重试')
+  await assert.rejects(shop.refresh(), (error) => error.status === 502 && error.message === 'Funloom 请求失败，请重试')
   assert.equal(fs.readFileSync(file, 'utf8'), before)
+  assert.equal((await shop.publicList()).items[0].name, '红玫瑰')
+  assert.equal(calls, 3)
+})
+
+test('a new shop reads the saved platform catalog without calling Funloom', async () => {
+  const { shop, file } = fixture(catalogClient())
+  await shop.save({ items: [{ itemId: 'rose', emoji: '🌹', enabled: true }] })
+  const root = path.dirname(path.dirname(file))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  let calls = 0
+  const next = createFunloomShop(store, { viewer() { return null } }, {
+    productsFile: file,
+    allowedOrigins: ['http://localhost:5173'],
+    createClient() {
+      return {
+        app: { async getConfig() {
+          calls += 1
+          throw new FunloomApiError({ status: 500, code: 'LLM_FAILED', message: 'down' })
+        } },
+      }
+    },
+  })
+  assert.equal((await next.adminList()).items[0].name, '玫瑰')
+  assert.equal((await next.publicList()).items[0].name, '玫瑰')
+  const saved = await next.save({ items: [{ itemId: 'rose', enabled: false }] })
+  assert.equal(saved.items[0].enabled, false)
+  assert.equal(calls, 0)
 })
 
 test('gift broadcasts once after exchange and skips broadcast when balance is short', async () => {
@@ -176,6 +268,9 @@ test('gift route broadcasts to watchers and wallet uses the chat token header', 
   assert.equal(listedAdmin.status, 200)
   const listed = await fetch(base + '/api/products')
   assert.equal((await listed.json()).items[0].name, '玫瑰')
+  const refreshed = await fetch(base + '/api/admin/products/refresh', { method: 'POST', headers })
+  assert.equal(refreshed.status, 200)
+  assert.equal((await refreshed.json()).items[0].name, '玫瑰')
   const { WebSocket } = await import('ws')
   const socket = new WebSocket(base.replace('http', 'ws') + '/ws')
   await new Promise((resolve) => socket.once('open', resolve))
@@ -311,4 +406,119 @@ test('platform items may use a two-decimal KK price', async () => {
   const preview = await shop.quoteDanmaku('token-1', { itemId: 'plain-1', idempotencyKey: 'danmaku-key-1' })
   assert.equal(preview.price, 1.5)
   assert.equal(preview.balance, 8.75)
+})
+
+test('collect retries a transient Funloom failure and then charges', async () => {
+  let calls = 0
+  const { shop, contributions, spends } = fixture(catalogClient({
+    wallet: { async getBalance() { return { balance: 50, currency: 'diamonds' } } },
+    app: { async getConfig() { return { items: [{ itemId: 'plain-1', name: '普通弹幕', exchangePrice: 1 }] } } },
+    items: {
+      async exchange() {
+        calls += 1
+        if (calls === 1) throw new Error('fetch failed')
+        return { balance: 49, itemName: '普通弹幕' }
+      },
+    },
+  }))
+  await shop.save({ items: [{ itemId: 'plain-1', enabled: true, seconds: 0 }] })
+  await shop.wallet('token-1')
+  await shop.quoteDanmaku('token-1', { itemId: 'plain-1', idempotencyKey: 'danmaku-key-1' })
+  const paid = await shop.collectDanmaku('token-1', { itemId: 'plain-1', idempotencyKey: 'danmaku-key-1' })
+  assert.equal(calls, 2)
+  assert.equal(paid.balance, 49)
+  assert.deepEqual(contributions, [{ playerId: 'user-1', amount: 1 }])
+  assert.equal(spends.at(-1).status, 'charged')
+  assert.equal(spends.at(-1).price, 1)
+})
+
+test('a transient collect failure keeps the hold for a later retry', async () => {
+  let calls = 0
+  const { shop, contributions } = fixture(catalogClient({
+    wallet: { async getBalance() { return { balance: 50, currency: 'diamonds' } } },
+    app: { async getConfig() { return { items: [{ itemId: 'plain-1', name: '普通弹幕', exchangePrice: 1 }] } } },
+    items: {
+      async exchange() {
+        calls += 1
+        if (calls <= 3) throw new Error('fetch failed')
+        return { balance: 49, itemName: '普通弹幕' }
+      },
+    },
+  }))
+  await shop.save({ items: [{ itemId: 'plain-1', enabled: true, seconds: 0 }] })
+  await shop.wallet('token-1')
+  await shop.quoteDanmaku('token-1', { itemId: 'plain-1', idempotencyKey: 'danmaku-key-1' })
+  await assert.rejects(shop.collectDanmaku('token-1', { itemId: 'plain-1', idempotencyKey: 'danmaku-key-1' }), (error) => error.status === 502)
+  assert.equal(calls, 3)
+  const paid = await shop.collectDanmaku('token-1', { itemId: 'plain-1', idempotencyKey: 'danmaku-key-1' })
+  assert.equal(paid.balance, 49)
+  assert.deepEqual(contributions, [{ playerId: 'user-1', amount: 1 }])
+})
+
+test('collect does not retry an insufficient balance error', async () => {
+  let calls = 0
+  const { shop, contributions } = fixture(catalogClient({
+    wallet: { async getBalance() { return { balance: 50, currency: 'diamonds' } } },
+    app: { async getConfig() { return { items: [{ itemId: 'green-1', name: '绿色弹幕', exchangePrice: 30 }] } } },
+    items: {
+      async exchange() {
+        calls += 1
+        throw new FunloomApiError({ status: 402, code: 'INSUFFICIENT_DIAMONDS', message: 'nope' })
+      },
+    },
+  }))
+  await shop.save({ items: [{ itemId: 'green-1', enabled: true, seconds: 90 }] })
+  await shop.wallet('token-1')
+  await shop.quoteDanmaku('token-1', { itemId: 'green-1', idempotencyKey: 'danmaku-key-1' })
+  await assert.rejects(shop.collectDanmaku('token-1', { itemId: 'green-1', idempotencyKey: 'danmaku-key-1' }), (error) => error.status === 402)
+  assert.equal(calls, 1)
+  assert.deepEqual(contributions, [])
+})
+
+test('a quoted hold survives a new shop and can still be collected', async () => {
+  const first = fixture(catalogClient({
+    wallet: { async getBalance() { return { balance: 50, currency: 'diamonds' } } },
+    app: { async getConfig() { return { items: [{ itemId: 'plain-1', name: '普通弹幕', exchangePrice: 1 }] } } },
+    items: { async exchange() { return { balance: 49, itemName: '普通弹幕' } } },
+  }))
+  await first.shop.save({ items: [{ itemId: 'plain-1', enabled: true, seconds: 0 }] })
+  await first.shop.wallet('token-1')
+  await first.shop.quoteDanmaku('token-1', { itemId: 'plain-1', idempotencyKey: 'danmaku-key-1' })
+  const next = fixture(catalogClient({
+    wallet: { async getBalance() { return { balance: 50, currency: 'diamonds' } } },
+    app: { async getConfig() { return { items: [{ itemId: 'plain-1', name: '普通弹幕', exchangePrice: 1 }] } } },
+    items: {
+      async exchange(request) {
+        assert.equal(request.idempotencyKey, 'danmaku-key-1')
+        return { balance: 49, itemName: '普通弹幕' }
+      },
+    },
+  }), { root: first.root, store: first.store, contributions: first.contributions })
+  const paid = await next.shop.collectDanmaku('token-1', { itemId: 'plain-1', idempotencyKey: 'danmaku-key-1' })
+  assert.equal(paid.balance, 49)
+  assert.deepEqual(first.contributions, [{ playerId: 'user-1', amount: 1 }])
+})
+
+test('startup recovery charges leftover ordinary holds', async () => {
+  const first = fixture(catalogClient({
+    wallet: { async getBalance() { return { balance: 50, currency: 'diamonds' } } },
+    app: { async getConfig() { return { items: [{ itemId: 'plain-1', name: '普通弹幕', exchangePrice: 1 }] } } },
+    items: { async exchange() { throw new Error('unused') } },
+  }))
+  await first.shop.save({ items: [{ itemId: 'plain-1', enabled: true, seconds: 0 }] })
+  await first.shop.wallet('token-1')
+  await first.shop.quoteDanmaku('token-1', { itemId: 'plain-1', idempotencyKey: 'danmaku-key-1' })
+  let charged = 0
+  const next = fixture(catalogClient({
+    wallet: { async getBalance() { return { balance: 50, currency: 'diamonds' } } },
+    app: { async getConfig() { return { items: [{ itemId: 'plain-1', name: '普通弹幕', exchangePrice: 1 }] } } },
+    items: {
+      async exchange() {
+        charged += 1
+        return { balance: 49, itemName: '普通弹幕' }
+      },
+    },
+  }), { root: first.root, store: first.store })
+  await next.shop.recoverHolds()
+  assert.equal(charged, 1)
 })

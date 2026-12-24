@@ -68,7 +68,7 @@ export function tierChoiceCopy({ tone, price }) {
     title: colored ? `确认发送${label} SC?` : '确认发送普通弹幕?',
     detail: colored
       ? `发送后先冻结 ${amount}，数字人开始读取后再扣除；未读取会在弹幕消失后退回`
-      : `发送后先冻结 ${amount}，数字人开始读取后再扣除；未回复也不退回`,
+      : `发送后立即扣除 ${amount}；未回复也不退回`,
     price: amount,
   }
 }
@@ -167,6 +167,7 @@ export function minePage(items, page, size = 4) {
 }
 
 export function mineStillVisible(item, now) {
+  if (item?.status === 'returned' || item?.status === 'replied') return true
   const seconds = item?.seconds
   if (!Number.isInteger(seconds) || seconds <= 0) return true
   return now < item.sentAt + seconds * 1000
@@ -179,7 +180,7 @@ export function mineCardCopy(item, now) {
   if (item.status === 'replying') return { meta: `${label} · 正在回复`, text }
   if (item.status === 'replied') return { meta: `${label} · 已回复`, text }
   if (!tone) return { meta: `${label} · 未回复`, text }
-  if (item.status === 'returned') return { meta: `${label} · 已退回 ${item.price} KK币`, text }
+  if (item.status === 'returned') return { meta: `${label} · 已退回`, text }
   const seconds = Number.isInteger(item.seconds) ? item.seconds : 0
   const left = Math.max(0, seconds - Math.floor((now - item.sentAt) / 1000))
   const clock = seconds > 0 ? ` · ${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}` : ''

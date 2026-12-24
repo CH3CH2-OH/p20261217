@@ -16,25 +16,29 @@ const tabRoom = document.querySelector<HTMLButtonElement>('#tab-room')!
 const tabBasic = document.querySelector<HTMLButtonElement>('#tab-basic')!
 const tabLibrary = document.querySelector<HTMLButtonElement>('#tab-library')!
 const tabBurn = document.querySelector<HTMLButtonElement>('#tab-burn')!
-const tabTools = document.querySelector<HTMLButtonElement>('#tab-tools')!
 const tabProducts = document.querySelector<HTMLButtonElement>('#tab-products')!
 const tabReports = document.querySelector<HTMLButtonElement>('#tab-reports')!
+const tabUsers = document.querySelector<HTMLButtonElement>('#tab-users')!
 const tabAccounts = document.querySelector<HTMLButtonElement>('#tab-accounts')!
 const panelRoles = document.querySelector<HTMLElement>('#panel-roles')!
 const panelRoom = document.querySelector<HTMLElement>('#panel-room')!
 const panelBasic = document.querySelector<HTMLElement>('#panel-basic')!
 const panelLibrary = document.querySelector<HTMLElement>('#panel-library')!
 const panelBurn = document.querySelector<HTMLElement>('#panel-burn')!
-const panelTools = document.querySelector<HTMLElement>('#panel-tools')!
 const panelProducts = document.querySelector<HTMLElement>('#panel-products')!
 const panelReports = document.querySelector<HTMLElement>('#panel-reports')!
+const panelUsers = document.querySelector<HTMLElement>('#panel-users')!
 const panelAccounts = document.querySelector<HTMLElement>('#panel-accounts')!
-const panels = { roles: panelRoles, room: panelRoom, basic: panelBasic, library: panelLibrary, burn: panelBurn, tools: panelTools, products: panelProducts, reports: panelReports, accounts: panelAccounts }
-const tabs = { roles: tabRoles, room: tabRoom, basic: tabBasic, library: tabLibrary, burn: tabBurn, tools: tabTools, products: tabProducts, reports: tabReports, accounts: tabAccounts }
+const panels = { roles: panelRoles, room: panelRoom, basic: panelBasic, library: panelLibrary, burn: panelBurn, products: panelProducts, reports: panelReports, users: panelUsers, accounts: panelAccounts }
+const tabs = { roles: tabRoles, room: tabRoom, basic: tabBasic, library: tabLibrary, burn: tabBurn, products: tabProducts, reports: tabReports, users: tabUsers, accounts: tabAccounts }
+const viewerRows = document.querySelector<HTMLElement>('#viewer-rows')!
+const viewerEmpty = document.querySelector<HTMLElement>('#viewer-empty')!
 const burnList = document.querySelector<HTMLElement>('#burn-list')!
 const burnEmpty = document.querySelector<HTMLElement>('#burn-empty')!
 const burnImport = document.querySelector<HTMLInputElement>('#burn-import')!
 const burnSetup = document.querySelector<HTMLButtonElement>('#burn-setup')!
+const burnSelectAll = document.querySelector<HTMLButtonElement>('#burn-select-all')!
+const burnDeleteSelected = document.querySelector<HTMLButtonElement>('#burn-delete-selected')!
 const burnEnv = document.querySelector<HTMLElement>('#burn-env')!
 let burnPoll = 0
 let burnEnvPoll = 0
@@ -78,6 +82,8 @@ const productRows = document.querySelector<HTMLElement>('#product-rows')!
 const productsEmpty = document.querySelector<HTMLElement>('#products-empty')!
 const productsLoading = document.querySelector<HTMLElement>('#products-loading')!
 const saveProducts = document.querySelector<HTMLButtonElement>('#save-products')!
+const refreshProducts = document.querySelector<HTMLButtonElement>('#refresh-products')!
+let productsLoaded = false
 let toastTimer = 0
 
 function showConfig(name: keyof typeof panels) {
@@ -132,6 +138,8 @@ async function loadRoles() {
 }
 const libraryGroups = document.querySelector<HTMLElement>('#library-groups')!
 const libraryEmpty = document.querySelector<HTMLElement>('#library-empty')!
+const librarySelectAll = document.querySelector<HTMLButtonElement>('#library-select-all')!
+const libraryDeleteSelected = document.querySelector<HTMLButtonElement>('#library-delete-selected')!
 let libraryKey = ''
 
 type LibraryClip = { id: string, startedAt: string, size: number, seconds?: number, shown: boolean, title?: string, source?: string }
@@ -180,6 +188,22 @@ function formatSavedVideo(video: { startedAt: string, size: number, seconds?: nu
   return `${date.getMonth() + 1}月${date.getDate()}日 ${clock}${length} · ${size} · ${source}`
 }
 
+function libraryChecks() {
+  return [...libraryGroups.querySelectorAll<HTMLInputElement>('input.library-select')]
+}
+
+function selectedLibraryIds() {
+  return libraryChecks().filter((box) => box.checked).map((box) => box.dataset.id || '').filter(Boolean)
+}
+
+function syncLibrarySelection() {
+  const boxes = libraryChecks()
+  const selected = boxes.filter((box) => box.checked).length
+  librarySelectAll.disabled = boxes.length === 0
+  librarySelectAll.textContent = boxes.length > 0 && selected === boxes.length ? '取消全选' : '全选'
+  libraryDeleteSelected.hidden = selected === 0
+}
+
 function renderLibrary(groups: LibraryGroup[]) {
   libraryKey = JSON.stringify(groups)
   libraryGroups.replaceChildren()
@@ -196,32 +220,21 @@ function renderLibrary(groups: LibraryGroup[]) {
     for (const video of group.recordings || []) {
       const item = document.createElement('article')
       item.className = 'library-card'
+      const pick = document.createElement('label')
+      pick.className = 'library-pick'
+      const box = document.createElement('input')
+      box.type = 'checkbox'
+      box.className = 'library-select'
+      box.dataset.id = video.id
+      box.setAttribute('aria-label', '选择回放')
+      pick.append(box)
       const preview = replayPreview(video.id, 'library-thumb')
       const label = document.createElement('h3')
       label.textContent = video.title || formatSavedVideo(video)
       const meta = document.createElement('p')
-      meta.textContent = video.title
-        ? `${formatSavedVideo(video)} · ${video.shown ? '已显示' : '未显示'}`
-        : (video.shown ? '已显示' : '未显示')
-      const title = document.createElement('input')
-      title.type = 'text'
-      title.maxLength = 32
-      title.placeholder = '回放标题'
-      title.value = video.title || ''
-      title.setAttribute('aria-label', '回放标题')
+      meta.textContent = video.title ? formatSavedVideo(video) : (video.shown ? '已显示' : '未显示')
       const actions = document.createElement('div')
       actions.className = 'library-actions'
-      const saveTitle = document.createElement('button')
-      saveTitle.type = 'button'
-      saveTitle.dataset.action = 'title'
-      saveTitle.dataset.id = video.id
-      saveTitle.textContent = '保存标题'
-      const show = document.createElement('button')
-      show.type = 'button'
-      show.dataset.action = 'show'
-      show.dataset.id = video.id
-      show.dataset.shown = String(video.shown)
-      show.textContent = video.shown ? '取消显示' : '显示'
       const exportClip = document.createElement('button')
       exportClip.type = 'button'
       exportClip.dataset.action = 'export'
@@ -232,13 +245,14 @@ function renderLibrary(groups: LibraryGroup[]) {
       remove.dataset.action = 'delete'
       remove.dataset.id = video.id
       remove.textContent = '删除'
-      actions.append(saveTitle, show, exportClip, remove)
-      item.append(preview, label, meta, title, actions)
+      actions.append(exportClip, remove)
+      item.append(pick, preview, label, meta, actions)
       cards.append(item)
     }
     section.append(cards)
     libraryGroups.append(section)
   }
+  syncLibrarySelection()
 }
 
 async function downloadAdminFile(url: string, name: string) {
@@ -270,24 +284,21 @@ burnImport.addEventListener('change', async () => {
   const files = [...(burnImport.files || [])]
   burnImport.value = ''
   if (!files.length) return
-  const videos = new Set(files.filter((file) => importKind(file.name) === 'video').map((file) => importStem(file.name)))
-  const missing = files.filter((file) => importKind(file.name) === 'overlay' && !videos.has(importStem(file.name)) && !files.some((item) => importKind(item.name) === 'zip'))
-  if (missing.length) {
-    showError(new Error(`缺少 ${missing.map((file) => importStem(file.name)).join('、')} 的视频`))
+  if (files.some((file) => importKind(file.name) !== 'zip')) {
+    showError(new Error('请导入回放库导出的压缩包'))
     return
   }
   try {
-    const ordered = [
-      ...files.filter((file) => importKind(file.name) === 'zip'),
-      ...files.filter((file) => importKind(file.name) === 'video'),
-      ...files.filter((file) => importKind(file.name) === 'overlay'),
-      ...files.filter((file) => importKind(file.name) === 'avatar'),
-    ]
-    for (const file of ordered) {
-      await client().importBurnFile(file, importStem(file.name), importKind(file.name))
+    let recognized = 0
+    let missing = 0
+    for (const file of files) {
+      const result = await client().importBurnFile(file, importStem(file.name), 'zip')
+      if (result.overlay) recognized += 1
+      else missing += 1
     }
     await refreshBurn()
-    showNote('烧录文件已导入')
+    if (recognized) showNote(`已导入压缩包，并已识别回放元数据`)
+    if (missing) showNote('已导入压缩包，这条缺回放元数据')
   } catch (reason) {
     showError(reason)
   }
@@ -295,11 +306,8 @@ burnImport.addEventListener('change', async () => {
 burnList.addEventListener('click', async (event) => {
   const button = (event.target as HTMLElement).closest('button')
   if (!button?.dataset.id || !button.dataset.action) return
+  if (button.disabled) return
   try {
-    if (button.dataset.action === 'export') {
-      await exportLibraryClip(button.dataset.id)
-      return
-    }
     if (button.dataset.action === 'start') {
       await client().startBurn(button.dataset.id)
       await refreshBurn()
@@ -324,6 +332,55 @@ burnList.addEventListener('click', async (event) => {
   }
 })
 
+burnList.addEventListener('change', (event) => {
+  if ((event.target as HTMLElement).classList.contains('burn-select')) syncBurnSelection()
+})
+burnSelectAll.addEventListener('click', () => {
+  const boxes = burnChecks()
+  const select = boxes.some((box) => !box.checked)
+  for (const box of boxes) box.checked = select
+  syncBurnSelection()
+})
+burnDeleteSelected.addEventListener('click', async () => {
+  const ids = selectedBurnIds()
+  if (!ids.length) return
+  if (!window.confirm(`删除选中的 ${ids.length} 个录像？`)) return
+  try {
+    for (const id of ids) await client().deleteRecording(id)
+    await refreshBurn()
+    showNote('录像已删除')
+  } catch (reason) {
+    showError(reason)
+    await refreshBurn().catch(() => {})
+  }
+})
+
+libraryGroups.addEventListener('change', (event) => {
+  if ((event.target as HTMLElement).classList.contains('library-select')) syncLibrarySelection()
+})
+librarySelectAll.addEventListener('click', () => {
+  const boxes = libraryChecks()
+  const select = boxes.some((box) => !box.checked)
+  for (const box of boxes) box.checked = select
+  syncLibrarySelection()
+})
+libraryDeleteSelected.addEventListener('click', async () => {
+  const ids = selectedLibraryIds()
+  if (!ids.length) return
+  if (!window.confirm(`删除选中的 ${ids.length} 个录像？`)) return
+  try {
+    let groups: LibraryGroup[] = []
+    for (const id of ids) {
+      const body = await client().deleteRecording(id)
+      groups = body.groups || groups
+    }
+    renderLibrary(groups)
+    showNote('录像已删除')
+  } catch (reason) {
+    showError(reason)
+    await refreshLibrary().catch(() => {})
+  }
+})
 libraryGroups.addEventListener('click', async (event) => {
   const button = (event.target as HTMLElement).closest('button')
   if (!button?.dataset.id || !button.dataset.action) return
@@ -332,15 +389,10 @@ libraryGroups.addEventListener('click', async (event) => {
       await exportLibraryClip(button.dataset.id)
       return
     }
-    if (button.dataset.action === 'delete' && !window.confirm('删除这个录像？')) return
-    const titleInput = button.closest('article')?.querySelector('input')
-    const body = button.dataset.action === 'delete'
-      ? await client().deleteRecording(button.dataset.id)
-      : button.dataset.action === 'title'
-        ? await client().setRecordingTitle(button.dataset.id, titleInput?.value || '')
-        : await client().showRecording(button.dataset.id, button.dataset.shown !== 'true')
+    if (button.dataset.action !== 'delete' || !window.confirm('删除这个录像？')) return
+    const body = await client().deleteRecording(button.dataset.id)
     renderLibrary(body.groups || [])
-    showNote(button.dataset.action === 'delete' ? '录像已删除' : '回放设置已保存')
+    showNote('录像已删除')
   } catch (reason) {
     showError(reason)
   }
@@ -371,7 +423,24 @@ function burnStatusText(status: string) {
   return '未烧录'
 }
 
-function renderBurn(items: { id: string, status: string, progress: number, layers: string[] }[]) {
+function burnChecks() {
+  return [...burnList.querySelectorAll<HTMLInputElement>('input.burn-select')]
+}
+
+function selectedBurnIds() {
+  return burnChecks().filter((box) => box.checked).map((box) => box.dataset.id || '').filter(Boolean)
+}
+
+function syncBurnSelection() {
+  const boxes = burnChecks()
+  const selected = boxes.filter((box) => box.checked).length
+  burnSelectAll.disabled = boxes.length === 0
+  burnSelectAll.textContent = boxes.length > 0 && selected === boxes.length ? '取消全选' : '全选'
+  burnDeleteSelected.hidden = selected === 0
+}
+
+function renderBurn(items: { id: string, status: string, progress: number, layers: string[], overlay?: boolean, events?: number }[]) {
+  const selected = new Set(selectedBurnIds())
   burnKey = JSON.stringify(items)
   burnList.replaceChildren()
   burnEmpty.hidden = items.length > 0
@@ -380,12 +449,23 @@ function renderBurn(items: { id: string, status: string, progress: number, layer
   for (const item of items) {
     const card = document.createElement('article')
     card.className = 'burn-card'
+    const pick = document.createElement('label')
+    pick.className = 'burn-pick'
+    const box = document.createElement('input')
+    box.type = 'checkbox'
+    box.className = 'burn-select'
+    box.dataset.id = item.id
+    box.checked = selected.has(item.id)
+    box.setAttribute('aria-label', '选择回放')
+    pick.append(box)
     const title = document.createElement('h3')
     title.textContent = item.id
     const meta = document.createElement('p')
     meta.textContent = `${burnStatusText(item.status)} · ${item.progress || 0}%`
     const layers = document.createElement('p')
     layers.textContent = `烧录内容：${(item.layers || []).join('、')}`
+    const metadata = document.createElement('p')
+    metadata.textContent = item.overlay ? `回放元数据：已识别 ${item.events || 0} 条` : '回放元数据：缺回放元数据'
     const bar = document.createElement('div')
     bar.className = 'burn-progress'
     const fill = document.createElement('span')
@@ -408,26 +488,23 @@ function renderBurn(items: { id: string, status: string, progress: number, layer
       start.textContent = '开始'
       actions.append(start)
     }
-    const exportClip = document.createElement('button')
-    exportClip.type = 'button'
-    exportClip.dataset.action = 'export'
-    exportClip.dataset.id = item.id
-    exportClip.textContent = '导出'
     const download = document.createElement('button')
     download.type = 'button'
     download.dataset.action = 'download'
     download.dataset.id = item.id
     download.textContent = '下载 MP4'
+    download.disabled = item.status !== 'done'
     const remove = document.createElement('button')
     remove.type = 'button'
     remove.dataset.action = 'delete'
     remove.dataset.id = item.id
     remove.textContent = '删除'
-    actions.append(exportClip, download, remove)
-    card.append(title, meta, layers, bar, actions)
+    actions.append(download, remove)
+    card.append(pick, title, meta, layers, metadata, bar, actions)
     list.append(card)
   }
   burnList.append(list)
+  syncBurnSelection()
 }
 
 async function refreshBurn() {
@@ -536,14 +613,18 @@ tabBurn.addEventListener('click', () => {
   startBurnPoll()
   startBurnEnvPoll()
 })
-tabTools.addEventListener('click', () => showConfig('tools'))
 tabProducts.addEventListener('click', () => {
   showConfig('products')
+  if (productsLoaded) return
   loadProducts().catch((reason) => showError(reason instanceof Error ? reason : new Error('弹幕暂时无法加载')))
 })
 tabReports.addEventListener('click', () => {
   showConfig('reports')
   showReportPanel('list')
+})
+tabUsers.addEventListener('click', () => {
+  showConfig('users')
+  loadViewers().catch(showError)
 })
 tabAccounts.addEventListener('click', () => {
   showConfig('accounts')
@@ -707,12 +788,13 @@ reportRows.addEventListener('click', async (event) => {
   }
 })
 
-async function loadProducts() {
+async function loadProducts(refresh = false) {
   productsLoading.hidden = false
   productsEmpty.hidden = true
   try {
-    const body = await client().getProducts()
+    const body = refresh ? await client().refreshProducts() : await client().getProducts()
     fillProductRows(body.items || [])
+    productsLoaded = true
     productsLoading.hidden = true
   } catch (reason) {
     productsLoading.hidden = true
@@ -753,6 +835,9 @@ function fillProductRows(items: { itemId: string, name: string, exchangePrice: n
   }
 }
 
+refreshProducts.addEventListener('click', () => {
+  loadProducts(true).catch((reason) => showError(reason instanceof Error ? reason : new Error('弹幕暂时无法加载')))
+})
 saveProducts.addEventListener('click', async () => {
   const items = Array.from(productRows.querySelectorAll<HTMLElement>('.product-card')).map((card) => ({
     itemId: card.dataset.itemId,
@@ -760,9 +845,10 @@ saveProducts.addEventListener('click', async () => {
     seconds: Number((card.querySelector('[data-role="seconds"]') as HTMLInputElement).value),
   }))
   try {
-    await client().saveProducts({ items })
+    const body = await client().saveProducts({ items })
+    fillProductRows(body.items || [])
+    productsLoaded = true
     showNote('弹幕已保存')
-    await loadProducts()
   } catch (reason) {
     showError(reason instanceof Error ? reason : new Error('弹幕暂时无法加载'))
   }
@@ -834,6 +920,145 @@ async function loadLoginLogs() {
     loginLogRows.append(row)
   }
 }
+
+function danmakuKind(tier: string, name: string) {
+  if (tier === 'blue') return '蓝色 SC'
+  if (tier === 'green') return '绿色 SC'
+  if (tier === 'yellow') return '黄色 SC'
+  if (tier === 'red') return '红色 SC'
+  return name || '普通弹幕'
+}
+
+function spendStatus(status: string) {
+  if (status === 'charged') return '已扣费'
+  if (status === 'returned') return '已退回'
+  if (status === 'failed') return '扣费失败'
+  return '待扣费'
+}
+
+type ViewerSpend = { at?: string, tier?: string, name?: string, price?: number, status?: string, text?: string }
+type ViewerDay = {
+  day: string
+  lastLoginAt?: string
+  loginBalance?: number | null
+  spent?: number
+  danmaku?: { plain?: number, blue?: number, green?: number, yellow?: number, red?: number }
+  spends?: ViewerSpend[]
+}
+type ViewerUser = {
+  id: string
+  nickname?: string
+  lastLoginAt?: string
+  loginBalance?: number | null
+  spent?: number
+  danmaku?: { plain?: number, blue?: number, green?: number, yellow?: number, red?: number }
+  spends?: ViewerSpend[]
+  days?: ViewerDay[]
+}
+
+function formatDay(value: string) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!match) return value
+  return `${Number(match[2])}月${Number(match[3])}日`
+}
+
+function spendList(spends: ViewerSpend[]) {
+  if (!spends.length) {
+    const empty = document.createElement('p')
+    empty.className = 'mask'
+    empty.textContent = '还没有消费明细'
+    return empty
+  }
+  const list = document.createElement('ul')
+  list.className = 'viewer-spends'
+  for (const spend of spends) {
+    const row = document.createElement('li')
+    const time = spend.at ? formatLoginTime(spend.at) : ''
+    row.textContent = `${time} · ${danmakuKind(spend.tier || '', spend.name || '')} · ${spend.price || 0} KK币 · ${spendStatus(spend.status || '')}${spend.text ? ` · ${spend.text}` : ''}`
+    list.append(row)
+  }
+  return list
+}
+
+function daySummary(day: ViewerDay) {
+  const counts = day.danmaku || {}
+  return `消费 ${day.spent || 0} KK币 · 普通弹幕 ${counts.plain || 0} · 蓝色 SC ${counts.blue || 0} · 绿色 SC ${counts.green || 0} · 黄色 SC ${counts.yellow || 0} · 红色 SC ${counts.red || 0}`
+}
+
+function viewerCard(user: ViewerUser, balance?: number | null) {
+  const card = document.createElement('article')
+  card.className = 'report-card'
+  card.dataset.id = user.id
+  const head = document.createElement('div')
+  head.className = 'viewer-card-head'
+  const title = document.createElement('h3')
+  title.textContent = user.nickname || '玩家'
+  const refresh = document.createElement('button')
+  refresh.type = 'button'
+  refresh.textContent = '刷新'
+  refresh.dataset.action = 'refresh'
+  refresh.dataset.id = user.id
+  head.append(title, refresh)
+  const login = document.createElement('p')
+  login.textContent = `登录时间 ${user.lastLoginAt ? formatLoginTime(user.lastLoginAt) : '未知'}`
+  const coins = document.createElement('p')
+  coins.textContent = `登录时 ${user.loginBalance == null ? '未知' : diamondLabel(user.loginBalance)}`
+  card.append(head, login, coins)
+  if (balance !== undefined) {
+    const current = document.createElement('p')
+    current.textContent = `当前 ${balance == null ? '未知' : diamondLabel(balance)}`
+    card.append(current)
+  }
+  const counts = user.danmaku || {}
+  const summary = document.createElement('p')
+  summary.textContent = `消费 ${user.spent || 0} KK币 · 普通弹幕 ${counts.plain || 0} · 蓝色 SC ${counts.blue || 0} · 绿色 SC ${counts.green || 0} · 黄色 SC ${counts.yellow || 0} · 红色 SC ${counts.red || 0}`
+  card.append(summary)
+  const days = Array.isArray(user.days) ? user.days : []
+  if (!days.length) {
+    card.append(spendList(Array.isArray(user.spends) ? user.spends : []))
+    return card
+  }
+  for (const day of days) {
+    const block = document.createElement('section')
+    block.className = 'viewer-day'
+    const title = document.createElement('h4')
+    title.textContent = formatDay(day.day)
+    const login = document.createElement('p')
+    login.textContent = `登录时间 ${day.lastLoginAt ? formatLoginTime(day.lastLoginAt) : '未知'}`
+    const coins = document.createElement('p')
+    coins.textContent = `登录时 ${day.loginBalance == null ? '未知' : diamondLabel(day.loginBalance)}`
+    const detail = document.createElement('p')
+    detail.textContent = daySummary(day)
+    block.append(title, login, coins, detail, spendList(Array.isArray(day.spends) ? day.spends : []))
+    card.append(block)
+  }
+  return card
+}
+
+async function loadViewers() {
+  const body = await client().listViewers()
+  // GET /api/admin/viewers
+  const users = body.users || []
+  viewerRows.replaceChildren()
+  viewerEmpty.hidden = users.length > 0
+  for (const user of users) viewerRows.append(viewerCard(user))
+}
+
+viewerRows.addEventListener('click', async (event) => {
+  const button = (event.target as HTMLElement).closest('button')
+  if (!button?.dataset.id || button.dataset.action !== 'refresh') return
+  const card = button.closest('article')
+  button.disabled = true
+  try {
+    const body = await client().refreshViewer(button.dataset.id)
+    // GET /api/admin/viewers/:id
+    if (card && body.user) card.replaceWith(viewerCard(body.user, body.balance ?? null))
+    showNote('用户数据已刷新')
+  } catch (reason) {
+    showError(reason)
+    button.disabled = false
+  }
+})
 
 async function loadAccounts() {
   const body = await client().listUsers()
@@ -1208,7 +1433,7 @@ async function loadRoleReplays() {
     return
   }
   const body = await client().roleRecordings(editingRoleId)
-  editorReplays = body.recordings || []
+  editorReplays = (body.recordings || []).filter((replay: RoleReplay) => replay.source === 'upload')
   renderReplays()
 }
 
@@ -1363,7 +1588,7 @@ async function openRole(id: string) {
   ])
   editingRoleId = role.id
   editorActive = role.active === true
-  editorReplays = replayBody.recordings || []
+  editorReplays = (replayBody.recordings || []).filter((replay: RoleReplay) => replay.source === 'upload')
   editorFaces = (role.faces || []).map((item: RoleFace) => ({
     id: item.id || '',
     name: item.name,

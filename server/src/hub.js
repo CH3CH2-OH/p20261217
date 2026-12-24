@@ -87,18 +87,20 @@ function httpError(status, message) {
   return Object.assign(new Error(message), { status })
 }
 
-export function attachHub(server, { room, allowedOrigins, viewer = () => null, virtualOnline = () => 0, chargeDanmaku = null, quoteDanmaku = null, collectDanmaku = null, releaseDanmaku = null, moderateChat = null, chatMute = null, now = () => Date.now(), onPublish = () => {} } = {}) {
+export function attachHub(server, { room, allowedOrigins, viewer = () => null, virtualOnline = () => 0, chargeDanmaku = null, quoteDanmaku = null, collectDanmaku = null, releaseDanmaku = null, moderateChat = null, chatMute = null, now = () => Date.now(), onPublish = () => {}, onSpend = null } = {}) {
   const wss = new WebSocketServer({ noServer: true })
   const sockets = new Set()
   const contributions = new Map()
   const danmaku = []
   const holds = new Map()
+  const mines = new Map()
   let peakViewers = 0
   let chatCount = 0
   const send = (socket, event) => {
     if (socket.readyState === 1) socket.send(JSON.stringify(event))
   }
   function rememberDanmaku(event) {
+    if (event?.from === 'character') return
     if (!DANMAKU_TIERS.has(event?.tier)) return
     const item = {
       nickname: event.nickname || '',
@@ -119,6 +121,26 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
   function forgetDanmaku(id) {
     const index = danmaku.findIndex((item) => item.id === id)
     if (index >= 0) danmaku.splice(index, 1)
+  }
+  function mineList(playerId) {
+    const id = String(playerId || '')
+    if (!id) return []
+    if (!mines.has(id)) mines.set(id, [])
+    return mines.get(id)
+  }
+  function rememberMine(playerId, item) {
+    const list = mineList(playerId)
+    if (!item?.id || list.some((entry) => entry.id === item.id)) return
+    list.unshift(item)
+  }
+  function markMine(playerId, id, status) {
+    const item = mineList(playerId).find((entry) => entry.id === id)
+    if (item) item.status = status
+  }
+  function sendMine(socket) {
+    const playerId = socket.player?.playerId
+    if (!playerId) return
+    send(socket, { type: 'danmaku.mine', items: mineList(playerId) })
   }
   function publish(event) {
     onPublish(event)
@@ -200,6 +222,7 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
           send(ws, { type: 'live.state', ...room.getState() })
           publishAudience()
           sendDanmaku(ws)
+          sendMine(ws)
           return
         }
         if (message.type === 'chat') {
@@ -257,8 +280,33 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
                 name: paid?.name || '',
               })
               if (quoted && messageId) {
-                holds.set(messageId, { socket: ws, chatToken: ws.chatToken, itemId, quoted, collecting: false })
+                holds.set(messageId, { socket: ws, chatToken: ws.chatToken, playerId: ws.player.playerId, itemId, quoted, collecting: false })
+                if (DANMAKU_TIERS.has(tier)) {
+                  rememberMine(ws.player.playerId, {
+                    id: messageId,
+                    tier,
+                    text,
+                    seconds: Number.isInteger(seconds) ? seconds : 0,
+                    price: kkAmount(price) ?? 0,
+                    sentAt: now(),
+                    status: 'waiting',
+                  })
+                }
               }
+            }
+            if (quoted && messageId) {
+              onSpend?.({
+                playerId: ws.player.playerId,
+                nickname: ws.player.nickname,
+                key: messageId,
+                itemId,
+                name: quoted.name || '',
+                tier,
+                price,
+                text,
+                status: 'quoted',
+              })
+              if (!DANMAKU_TIERS.has(tier)) readDanmaku({ id: messageId }, { keepVisible: true })
             }
             await room.chat(ws.player, text, tier, seconds, price, messageId)
             if (room.getState?.().status === 'live') chatCount += 1
@@ -281,47 +329,73 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
     contributions.set(id, addKk(contributions.get(id) || 0, value))
     publishAudience()
   }
-  async function readDanmaku(line) {
+  function readDanmaku(line, options = {}) {
     const id = typeof line?.id === 'string' ? line.id : ''
     const hold = id ? holds.get(id) : null
     if (!hold || typeof collectDanmaku !== 'function') return
+    const ordinary = !DANMAKU_TIERS.has(hold.quoted?.tier)
+    if (ordinary || options.keepVisible === true) hold.keepVisible = true
+    if (hold.charge) return ordinary ? undefined : hold.charge
     hold.collecting = true
-    try {
-      const paid = await collectDanmaku(hold.chatToken, { itemId: hold.itemId, idempotencyKey: id })
-      holds.delete(id)
-      if (kkAmount(paid?.balance) !== null && paid.balance !== hold.quoted.balance) {
+    hold.charge = (async () => {
+      try {
+        const paid = await collectDanmaku(hold.chatToken, { itemId: hold.itemId, idempotencyKey: id })
+        holds.delete(id)
+        if (DANMAKU_TIERS.has(hold.quoted?.tier)) markMine(hold.playerId, id, 'replied')
+        if (kkAmount(paid?.balance) !== null && paid.balance !== hold.quoted.balance) {
+          send(hold.socket, {
+            type: 'danmaku.paid',
+            id,
+            balance: paid.balance,
+            currency: paid.currency || 'diamonds',
+            price: paid.price,
+            seconds: paid.seconds,
+            tier: paid.tier,
+            name: paid.name || '',
+          })
+        }
+      } catch (error) {
+        hold.collecting = false
+        hold.charge = null
+        if (error?.status === 502) {
+          hold.pendingCharge = true
+          throw error
+        }
+        holds.delete(id)
+        if (!hold.keepVisible) {
+          forgetDanmaku(id)
+          publish({ type: 'chat.removed', id })
+          publish({ type: 'danmaku.removed', id })
+        }
         send(hold.socket, {
-          type: 'danmaku.paid',
+          type: 'danmaku.returned',
           id,
-          balance: paid.balance,
-          currency: paid.currency || 'diamonds',
-          price: paid.price,
-          seconds: paid.seconds,
-          tier: paid.tier,
-          name: paid.name || '',
+          ...(kkAmount(error.balance) !== null ? { balance: error.balance } : {}),
+          currency: 'diamonds',
+          price: hold.quoted?.price,
         })
+        throw error
       }
-    } catch (error) {
-      holds.delete(id)
-      forgetDanmaku(id)
-      publish({ type: 'chat.removed', id })
-      publish({ type: 'danmaku.removed', id })
-      send(hold.socket, {
-        type: 'danmaku.returned',
-        id,
-        ...(kkAmount(error.balance) !== null ? { balance: error.balance } : {}),
-        currency: 'diamonds',
-        price: hold.quoted?.price,
-      })
-      throw error
+    })()
+    if (ordinary) {
+      hold.charge.catch(() => {})
+      return
     }
+    return hold.charge
   }
-  async function returnDanmaku(line) {
+  async function returnDanmaku(line, reason = 'timeout') {
     const id = typeof line?.id === 'string' ? line.id : ''
     const hold = id ? holds.get(id) : null
     if (!hold || hold.collecting) return
-    if (!DANMAKU_TIERS.has(hold.quoted?.tier)) {
-      await readDanmaku(line)
+    if (hold.pendingCharge || !DANMAKU_TIERS.has(hold.quoted?.tier)) {
+      try {
+        await readDanmaku(line)
+      } catch (error) {
+        if (error?.status === 502) return
+        throw error
+      }
+      forgetDanmaku(id)
+      publish({ type: 'chat.removed', id })
       return
     }
     holds.delete(id)
@@ -329,12 +403,14 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
     if (typeof releaseDanmaku === 'function') {
       released = await releaseDanmaku(hold.chatToken, { idempotencyKey: id }).catch(() => null)
     }
+    markMine(hold.playerId, id, 'returned')
     forgetDanmaku(id)
     publish({ type: 'chat.removed', id })
     publish({ type: 'danmaku.removed', id })
     send(hold.socket, {
       type: 'danmaku.returned',
       id,
+      reason: reason === 'ended' ? 'ended' : 'timeout',
       balance: released?.balance,
       currency: released?.currency || 'diamonds',
       price: hold.quoted?.price,

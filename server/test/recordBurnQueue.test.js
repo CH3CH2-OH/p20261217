@@ -116,3 +116,39 @@ test('pausing one clip leaves another queued clip able to start', async () => {
   assert.equal(queue.snapshot().items.find((item) => item.id === ids[0]).status, 'paused')
   assert.equal(queue.snapshot().items.find((item) => item.id === ids[1]).status, 'done')
 })
+
+test('dropping a burning clip stops the burn instead of finishing it', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-queue-'))
+  const recordDir = path.join(root, 'recordings')
+  fs.mkdirSync(recordDir, { recursive: true })
+  fs.writeFileSync(path.join(recordDir, '1.flv'), 'flv')
+  const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
+  let finished = false
+  let release = () => {}
+  const gate = new Promise((resolve) => { release = resolve })
+  const queue = createRecordBurnQueue({
+    file: path.join(root, 'queue.json'),
+    catalog,
+    recordDir,
+    avatarDir: path.join(root, 'avatars'),
+    tempDir: path.join(root, 'burn-tmp'),
+    allowed: () => true,
+    burnClip: async (id, control) => {
+      await gate
+      await control.waitIfPaused()
+      if (control.paused()) return { ok: false, paused: true }
+      finished = true
+      return { ok: true }
+    },
+  })
+  const id = catalog.list()[0].id
+  const running = queue.start(id)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(queue.snapshot().current, id)
+  queue.drop(id)
+  release()
+  await running
+  await queue.idle()
+  assert.equal(finished, false)
+  assert.equal(queue.snapshot().current, '')
+})

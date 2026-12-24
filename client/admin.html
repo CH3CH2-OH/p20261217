@@ -21,10 +21,10 @@
         <button type="button" id="tab-basic" role="tab" aria-selected="false" aria-controls="panel-basic">基础</button>
         <button type="button" id="tab-library" role="tab" aria-selected="false" aria-controls="panel-library">回放库</button>
         <button type="button" id="tab-burn" role="tab" aria-selected="false" aria-controls="panel-burn" hidden>烧录</button>
-        <button type="button" id="tab-tools" role="tab" aria-selected="false" aria-controls="panel-tools">Tools</button>
         <button type="button" id="tab-products" role="tab" aria-selected="false" aria-controls="panel-products">道具</button>
         <button type="button" id="tab-reports" role="tab" aria-selected="false" aria-controls="panel-reports">举报审核</button>
-        <button type="button" id="tab-accounts" role="tab" aria-selected="false" aria-controls="panel-accounts">账户</button>
+        <button type="button" id="tab-users" role="tab" aria-selected="false" aria-controls="panel-users">用户</button>
+        <button type="button" id="tab-accounts" role="tab" aria-selected="false" aria-controls="panel-accounts">管理员</button>
         <button type="button" id="admin-logout">退出登录</button>
       </div>
       <div id="panel-roles" role="tabpanel">
@@ -133,6 +133,7 @@
                         <p id="rt-report-error" class="error"></p>
                         <button id="rt-report-submit" type="button" class="report-submit">提交举报</button>
                       </div>
+                      <p id="rt-watch-toast" class="watch-toast" hidden></p>
                       <p id="rt-report-toast" class="report-toast" hidden>✓ 举报已提交</p>
                       <p id="rt-tier-default-toast" class="tier-default-toast" hidden></p>
                       <div id="rt-tier-sheet" class="tier-sheet" hidden>
@@ -215,11 +216,13 @@
                   <textarea id="role-boundary" maxlength="300" placeholder="可聊旅途与酒馆故事，遵守直播间内容规范。"></textarea>
                 </section>
                 <section class="role-block">
-                  <h3>关播回放</h3>
-                  <p class="role-help">列出该角色的录制回放和手动上传。点「显示」后，观众才能在关播页看到。</p>
-                  <button type="button" id="role-add-replay">+ 上传视频</button>
+                  <div class="role-block-head">
+                    <h3>关播回放</h3>
+                    <button type="button" id="role-add-replay">+ 上传视频</button>
+                  </div>
+                  <p class="role-help">只列出该角色手动上传的视频。点「显示」后，观众才能在关播页看到。</p>
                   <input id="role-replay-file" type="file" accept="video/mp4,video/webm,video/x-flv,video/quicktime,.mp4,.webm,.flv,.mov" hidden />
-                  <p class="role-help" id="role-replay-empty">还没有回放。未显示的视频不会出现在观众关播页。</p>
+                  <p class="role-help" id="role-replay-empty">还没有上传视频。未显示的视频不会出现在观众关播页。</p>
                   <div id="role-replays" class="role-replays"></div>
                 </section>
                 <section class="role-block">
@@ -347,31 +350,6 @@
         <label>地域 <input name="tmsRegion" value="ap-guangzhou" /></label>
         <button type="submit">保存内容安全设置</button>
       </form>
-      </div>
-      <div id="panel-library" role="tabpanel" hidden>
-        <section class="replay-library">
-          <div class="role-head">
-            <h2>回放库</h2>
-          </div>
-          <p class="mask" id="library-empty">还没有回放</p>
-          <div id="library-groups"></div>
-        </section>
-      </div>
-      <div id="panel-burn" role="tabpanel" hidden>
-        <section class="replay-library burn-board">
-          <div class="role-head">
-            <h2>烧录</h2>
-            <div class="burn-toolbar">
-              <label class="burn-import">导入 <input id="burn-import" type="file" multiple accept=".zip,.flv,.mp4,.webm,.mov,.json,image/*" /></label>
-              <button type="button" id="burn-setup">安装烧录环境</button>
-            </div>
-          </div>
-          <p class="mask" id="burn-env"></p>
-          <p class="mask" id="burn-empty">还没有回放</p>
-          <div id="burn-list"></div>
-        </section>
-      </div>
-      <div id="panel-tools" role="tabpanel" hidden>
       <form id="funloom">
         <h2>Funloom 登录</h2>
         <label>应用 ID <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">Funloom 应用编号，保存后观众登录会用到。</span></span> <input name="appId" required /></label>
@@ -394,11 +372,43 @@
         <button type="submit">保存收流设置</button>
       </form>
       </div>
+      <div id="panel-library" role="tabpanel" hidden>
+        <section class="replay-library">
+          <div class="role-head">
+            <h2>回放库</h2>
+            <div class="library-toolbar">
+              <button type="button" id="library-select-all">全选</button>
+              <button type="button" id="library-delete-selected" hidden>删除所选</button>
+            </div>
+          </div>
+          <p class="mask" id="library-empty">还没有回放</p>
+          <div id="library-groups"></div>
+        </section>
+      </div>
+      <div id="panel-burn" role="tabpanel" hidden>
+        <section class="replay-library burn-board">
+          <div class="role-head">
+            <h2>烧录</h2>
+            <div class="burn-toolbar">
+              <button type="button" id="burn-select-all">全选</button>
+              <button type="button" id="burn-delete-selected" hidden>删除所选</button>
+              <label class="burn-import">导入压缩包 <input id="burn-import" type="file" multiple accept=".zip" /></label>
+              <button type="button" id="burn-setup">安装烧录环境</button>
+            </div>
+          </div>
+          <p class="mask" id="burn-env"></p>
+          <p class="mask" id="burn-empty">还没有回放</p>
+          <div id="burn-list"></div>
+        </section>
+      </div>
       <div id="panel-products" role="tabpanel" hidden>
         <section class="product-board">
           <div class="product-head">
-            <h2>道具 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">名称和价格来自 Funloom，这里不能修改。勾选启用后，观众页的选档会列出这条弹幕。时长按秒填写，0 到 86400。</span></span></h2>
-            <button type="button" id="save-products">保存弹幕</button>
+            <h2>道具 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">名称和价格来自 Funloom，这里不能修改。勾选启用后，观众页的选档会列出这条弹幕。时长按秒填写，0 到 86400。刷新道具会重新从 Funloom 拉取名称和价格。</span></span></h2>
+            <div class="product-actions">
+              <button type="button" id="refresh-products">刷新道具</button>
+              <button type="button" id="save-products">保存弹幕</button>
+            </div>
           </div>
           <p class="mask" id="products-loading" hidden>正在加载道具…</p>
           <p class="mask" id="products-empty">还没有可启用的弹幕</p>
@@ -429,8 +439,17 @@
           </section>
         </div>
       </div>
+      <div id="panel-users" role="tabpanel" hidden>
+        <section class="report-board">
+          <div class="role-head">
+            <h2>用户</h2>
+          </div>
+          <p class="mask" id="viewer-empty">还没有登录过的用户</p>
+          <div id="viewer-rows" class="report-cards"></div>
+        </section>
+      </div>
       <div id="panel-accounts" role="tabpanel" hidden>
-        <h2>账户</h2>
+        <h2>管理员</h2>
         <form id="account-create">
           <label>用户名 <input name="username" required /></label>
           <label>密码 <input name="password" required /></label>

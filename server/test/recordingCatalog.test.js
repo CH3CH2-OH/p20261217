@@ -127,7 +127,7 @@ test('admin library groups role files and viewers only see the active role shown
   }))
   const { headers } = await adminLogin(base)
   const library = await (await fetch(base + '/api/admin/recordings', { headers })).json()
-  assert.equal(library.groups[0].recordings[0].id, id)
+  assert.equal((library.groups || []).flatMap((group) => group.recordings || []).some((item) => item.id === id), false)
   assert.equal((await (await fetch(base + '/api/live')).json()).replays.length, 0)
   await fetch(base + `/api/admin/recordings/${encodeURIComponent(id)}`, {
     method: 'PUT',
@@ -185,6 +185,8 @@ test('role folders list separately from leftover live files, and public playback
   assert.equal(library.groups[0].recordings[0].shown, false)
   assert.equal(library.groups[1].name, '未分类')
   assert.equal(library.groups[1].recordings[0].id, 'live/room/1700000000000.flv')
+  const deleted = catalog.library([])
+  assert.equal(deleted.groups.some((group) => group.name === '已删除角色'), true)
   catalog.setAiMark('roles/roleA/1700000001000.mp4')
   catalog.setShown('roles/roleA/1700000001000.mp4', true)
   catalog.setTitle('roles/roleA/1700000001000.mp4', '开场')
@@ -192,8 +194,8 @@ test('role folders list separately from leftover live files, and public playback
   assert.equal(catalog.publicReplays('roleB').length, 0)
   assert.equal(catalog.fileForPublic('roles/roleA/1700000001000.mp4', 'roleB'), null)
   assert.equal(catalog.fileForAdmin('roles/roleA/1700000001000.mp4'), path.resolve(roleFile))
-  const deleted = catalog.library([])
-  assert.equal(deleted.groups.some((group) => group.name === '已删除角色'), true)
+  const afterBurn = catalog.library([{ id: 'roleA', name: '豆包' }])
+  assert.equal((afterBurn.groups.find((group) => group.id === 'roleA')?.recordings || []).some((item) => item.id === 'roles/roleA/1700000001000.mp4'), false)
 })
 
 test('finished live files move into the role folder and stay uncategorized when the move fails', () => {
@@ -363,4 +365,21 @@ test('public replay shows a burned mp4 only after it is displayed', () => {
   catalog.setShown(id, true)
   assert.equal(catalog.publicReplays('roleA')[0].id, id)
   assert.equal(catalog.fileForPublic(id, 'roleA'), path.join(roleDir, '1700000000000.mp4'))
+})
+
+test('replay library keeps only unburned recorded clips', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
+  const recordDir = path.join(root, 'recordings')
+  const roleDir = path.join(recordDir, 'roles', 'roleA')
+  fs.mkdirSync(roleDir, { recursive: true })
+  fs.writeFileSync(path.join(roleDir, '1700000001000.flv'), 'flv')
+  fs.writeFileSync(path.join(roleDir, '1700000002000.mp4'), 'mp4')
+  const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
+  const uploaded = catalog.upload('roleA', { filename: '开场.mp4', bytes: Buffer.from('....ftypisom') })
+  catalog.setAiMark('roles/roleA/1700000002000.mp4')
+  const library = catalog.library([{ id: 'roleA', name: '豆包' }])
+  const ids = (library.groups[0]?.recordings || []).map((item) => item.id)
+  assert.deepEqual(ids, ['roles/roleA/1700000001000.flv'])
+  assert.equal(catalog.listRole('roleA').some((item) => item.id === uploaded.id), true)
+  assert.equal(catalog.listRole('roleA').some((item) => item.id === 'roles/roleA/1700000002000.mp4'), true)
 })

@@ -157,6 +157,32 @@ test('role test host lines cannot be selected for reporting', () => {
   assert.match(click, /dataset\.from === 'character'/)
 })
 
+test('role test room sends the admin session when polling and chatting', () => {
+  const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  assert.match(source, /live\.admin\.session/)
+  assert.match(source, /authorization/)
+  const paint = source.slice(source.indexOf('export async function paintRoleTestRoom'), source.indexOf('async function postChat'))
+  const chat = source.slice(source.indexOf('async function postChat'), source.indexOf('export async function startRoleTestRoom'))
+  const start = source.slice(source.indexOf('export async function startRoleTestRoom'), source.indexOf('export function pauseRoleTestRoom'))
+  assert.match(paint, /roleTestFetch\('\/api\/admin\/role-test'\)/)
+  assert.match(chat, /roleTestFetch\('\/api\/admin\/role-test\/chat'/)
+  assert.match(start, /roleTestFetch\('\/api\/admin\/role-test'\)/)
+})
+
+test('role test ordinary public lines keep their own fifty slots', () => {
+  const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  const add = source.slice(source.indexOf('function addScreen'), source.indexOf('function floatGift'))
+  assert.match(add, /ordinary/)
+  assert.match(add, /50/)
+  assert.equal(add.includes('screenList.children.length > 50'), false)
+})
+
+test('role test host replies are not added as danmaku', () => {
+  const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  const add = source.slice(source.indexOf('function addDanmaku'), source.indexOf('export async function paintRoleTestRoom'))
+  assert.match(add, /from === 'character'/)
+})
+
 test('starting a role test clears previous danmaku, public chat, and the host caption', () => {
   const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
   const start = source.slice(source.indexOf('export async function startRoleTestRoom'), source.indexOf('export function stopRoleTestRoom'))

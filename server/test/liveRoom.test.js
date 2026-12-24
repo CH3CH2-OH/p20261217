@@ -72,6 +72,38 @@ test('only the host can stop, and chat is validated before userText', async () =
   assert.equal(room.getState().status, 'idle')
 })
 
+test('host reads a speakable nickname and falls back to 这位观众', async () => {
+  const sent = []
+  const room = createLiveRoom({
+    dialoguePolicy: 'reading',
+    openSession: async () => ({
+      sessionId: 'sess_1',
+      ready: async () => {},
+      userText: async (text, name) => sent.push({ text, name }),
+      subscribe: () => () => {},
+      close: async () => {},
+    }),
+  })
+  await room.start(config)
+  await room.chat({ playerId: 'p1', nickname: '小明', avatarUrl: null }, '你好')
+  assert.deepEqual(sent, [{ text: '你好', name: '小明' }])
+  await room.stop()
+  const again = createLiveRoom({
+    dialoguePolicy: 'reading',
+    openSession: async () => ({
+      sessionId: 'sess_2',
+      ready: async () => {},
+      userText: async (text, name) => sent.push({ text, name }),
+      subscribe: () => () => {},
+      close: async () => {},
+    }),
+  })
+  await again.start(config)
+  await again.chat({ playerId: 'p2', nickname: '***', avatarUrl: null }, '在吗')
+  assert.deepEqual(sent[1], { text: '在吗', name: '这位观众' })
+  await again.stop()
+})
+
 test('host speech uses the name saved in admin', async () => {
   const events = []
   let listener

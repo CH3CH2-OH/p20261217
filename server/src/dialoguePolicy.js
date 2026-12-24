@@ -81,15 +81,19 @@ export function createReadingPolicy({
   cancel = (id) => clearTimeout(id),
   deliver,
   onReturn = () => {},
+  onSettled = () => {},
   random = Math.random,
   plainLimit = 50,
   replyTimeoutMs = 15_000,
+  scGapMs = 2_000,
 }) {
   const timers = new Set()
   const paid = []
   const plain = []
   let reading = null
+  let answering = null
   let replyTimer = null
+  let readyAt = 0
   let chain = Promise.resolve()
 
   function later(fn, ms) {
@@ -116,12 +120,20 @@ export function createReadingPolicy({
     return paid.shift()
   }
   function takePlain() {
-    if (!plain.length) return null
-    const index = Math.min(plain.length - 1, Math.floor(random() * plain.length))
-    return plain.splice(index, 1)[0]
+    const candidates = plain.filter((line) => !line.replied && !line.speaking)
+    if (!candidates.length) return null
+    const index = Math.min(candidates.length - 1, Math.floor(Number(random()) * candidates.length))
+    const line = candidates[index]
+    line.speaking = true
+    return line
+  }
+  function finishPlain(line) {
+    if (!line || tierRank[line.tier] !== undefined) return
+    line.speaking = false
+    line.replied = true
   }
   async function pump() {
-    if (reading) return
+    if (reading || now() < readyAt) return
     const line = takePaid() || takePlain()
     if (!line) return
     reading = line
@@ -131,10 +143,13 @@ export function createReadingPolicy({
         replyTimer = null
         if (reading !== line) return
         reading = null
+        if (tierRank[line.tier] !== undefined) onReturn(line, 'timeout')
+        else finishPlain(line)
         pump().catch(() => {})
       }, replyTimeoutMs)
     } catch {
       reading = null
+      finishPlain(line)
       onReturn(line)
       await pump()
     }
@@ -143,6 +158,7 @@ export function createReadingPolicy({
   return {
     offer(line) {
       return run(async () => {
+        if (line?.from === 'character') return
         const tier = tierRank[line?.tier] === undefined ? '' : line.tier
         if (tier) {
           paid.push(line)
@@ -152,7 +168,7 @@ export function createReadingPolicy({
               const index = paid.findIndex((item) => item.id === line.id)
               if (index < 0 || reading?.id === line.id) return
               paid.splice(index, 1)
-              onReturn(line)
+              onReturn(line, 'timeout')
             }, seconds * 1000)
           }
         } else {
@@ -168,16 +184,33 @@ export function createReadingPolicy({
         timers.delete(replyTimer)
         replyTimer = null
       }
+      const current = reading
+      const paidReply = current && tierRank[current.tier] !== undefined
       reading = null
-      later(() => { pump().catch(() => {}) }, speechHoldMs(event))
+      answering = paidReply ? current : null
+      const hold = speechHoldMs(event) + (paidReply ? scGapMs : 0)
+      readyAt = now() + hold
+      later(() => {
+        finishPlain(current)
+        if (paidReply && answering === current) {
+          answering = null
+          current.settled = true
+          onSettled(current)
+        }
+        pump().catch(() => {})
+      }, hold)
     },
     reset() {
-      const unread = [...paid, ...plain]
+      const unread = [...paid, ...plain.filter((line) => !line.replied)]
+      if (reading && tierRank[reading.tier] !== undefined && !reading.settled) unread.push(reading)
+      if (answering && !answering.settled && !unread.includes(answering)) unread.push(answering)
       paid.length = 0
       plain.length = 0
       reading = null
+      answering = null
+      readyAt = 0
       clearTimers()
-      for (const line of unread) onReturn(line)
+      for (const line of unread) onReturn(line, 'ended')
     },
   }
 }

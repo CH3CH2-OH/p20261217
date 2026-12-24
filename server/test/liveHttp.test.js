@@ -15,6 +15,7 @@ import { packFinishedFlvs } from '../src/recordMp4.js'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { createRecordBurnQueue } from '../src/recordBurnQueue.js'
+import { buildZip } from '../src/recordZip.js'
 import { adminLogin, adminUsersFor } from './adminAuth.js'
 
 async function start(viewer = () => null, extra = {}) {
@@ -32,7 +33,8 @@ async function start(viewer = () => null, extra = {}) {
   const room = createLiveRoom({
     dialoguePolicy: extra.dialoguePolicy,
     onRead: (line) => billing.read(line),
-    onReturn: (line) => billing.ret(line),
+    onSettled: (line) => billing.read(line),
+    onReturn: (line, reason) => billing.ret(line, reason),
     openSession: async () => {
       let listener = () => {}
       return {
@@ -60,7 +62,7 @@ async function start(viewer = () => null, extra = {}) {
     chatMute: extra.chatMute,
   })
   billing.read = (line) => hub.readDanmaku?.(line)
-  billing.ret = (line) => hub.returnDanmaku?.(line)
+  billing.ret = (line, reason) => hub.returnDanmaku?.(line, reason)
   const base = await listen(server)
   const { headers } = await adminLogin(base)
   return { base, room, store, hub, headers }
@@ -324,6 +326,8 @@ test('a tiered danmaku is shown from the known balance before the charge finishe
   assert.equal(paid.price, 30)
   assert.equal(paid.id, 'danmaku-key-1')
   await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.deepEqual(charges, [])
+  await new Promise((resolve) => setTimeout(resolve, 2200))
   assert.deepEqual(charges, [{ token: 'token-1', itemId: 'green-1', idempotencyKey: 'danmaku-key-1' }])
   const failed = waitFor(speaker, 'error')
   let extraChat = false
@@ -343,7 +347,7 @@ test('a tiered danmaku is shown from the known balance before the charge finishe
   speaker.send(JSON.stringify({ type: 'chat', text: '   ', itemId: 'green-1', idempotencyKey: 'danmaku-key-3' }))
   assert.equal((await empty).error, '评论不能为空')
   assert.equal(charges.length, 1)
-  const returned = waitFor(speaker, 'danmaku.returned')
+  const returned = waitFor(speaker, 'danmaku.returned', 4000)
   const lateChat = waitFor(guest, 'chat')
   speaker.send(JSON.stringify({ type: 'chat', text: '先上屏', itemId: 'late-poor', idempotencyKey: 'danmaku-key-4' }))
   assert.equal((await lateChat).id, 'danmaku-key-4')
@@ -816,9 +820,9 @@ test('role test chat reaches the host without charging', async () => {
   assert.equal(high.status, 200)
   assert.deepEqual(sent, ['低档'])
   listener({ type: 'speech.started', say: '收到低档', start: 0, end: 0 })
-  await new Promise((resolve) => setTimeout(resolve, 20))
+  await new Promise((resolve) => setTimeout(resolve, 2100))
   assert.deepEqual(sent, ['低档', '高档'])
-  assert.deepEqual(charges, ['read', 'read'])
+  assert.deepEqual(charges, ['read'])
   assert.deepEqual(refunds, [])
   assert.equal(roleTest.getState().caption, '收到低档')
   assert.equal(roleTest.getState().chats.some((item) => item.text === '高档'), true)
@@ -1453,6 +1457,58 @@ test('rejected tools live does not write the official status snapshot', async ()
   }
 })
 
+test('ordinary danmaku is charged as soon as it is sent and does not wait for a reply', async () => {
+  const charges = []
+  let finishCharge = () => {}
+  let finishSc = () => {}
+  const gate = new Promise((resolve) => { finishCharge = resolve })
+  const scGate = new Promise((resolve) => { finishSc = resolve })
+  const { base, headers } = await start((token) => token === 'token-1'
+    ? { id: 'user-1', nickname: '小明', avatarUrl: '' }
+    : null, {
+    quoteDanmaku: async (_token, body) => {
+      if (body.itemId === 'plain-1') return { balance: 99, currency: 'diamonds', tier: '', seconds: 0, price: 1, name: '普通弹幕' }
+      return { balance: 70, currency: 'diamonds', tier: 'green', seconds: 90, price: 30, name: '绿色弹幕' }
+    },
+    collectDanmaku: async (_token, body) => {
+      charges.push(body.idempotencyKey)
+      if (body.itemId === 'plain-1') {
+        await gate
+        return { balance: 98, currency: 'diamonds', tier: '', seconds: 0, price: 1, name: '普通弹幕' }
+      }
+      await scGate
+    },
+    releaseDanmaku: async () => ({ balance: 100, currency: 'diamonds' }),
+    dialoguePolicy: 'reading',
+  })
+  const guest = await openSocket(base)
+  const speaker = await openSocket(base)
+  try {
+    guest.send(JSON.stringify({ type: 'watch' }))
+    speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
+    await Promise.all([nextMessage(guest), nextMessage(speaker)])
+    await fetch(base + '/api/live', { method: 'POST', headers })
+    const scChat = waitFor(guest, 'chat')
+    speaker.send(JSON.stringify({ type: 'chat', text: '先占着主播', itemId: 'green-1', idempotencyKey: 'danmaku-key-sc' }))
+    await scChat
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.deepEqual(charges, [])
+    const chatPromise = waitFor(guest, 'chat')
+    speaker.send(JSON.stringify({ type: 'chat', text: '先发出去', itemId: 'plain-1', idempotencyKey: 'danmaku-key-plain' }))
+    const chat = await chatPromise
+    assert.equal(chat.text, '先发出去')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.deepEqual(charges, ['danmaku-key-plain'])
+    finishCharge()
+  } finally {
+    finishCharge()
+    finishSc()
+    speaker.close()
+    guest.close()
+    await fetch(base + '/api/live', { method: 'DELETE', headers }).catch(() => {})
+  }
+})
+
 test('an unread ordinary danmaku is charged and an unread SC is refunded', async () => {
   const charges = []
   const refunds = []
@@ -1489,18 +1545,100 @@ test('an unread ordinary danmaku is charged and an unread SC is refunded', async
   speaker.send(JSON.stringify({ type: 'chat', text: 'SC未回', itemId: 'green-1', idempotencyKey: 'danmaku-key-sc' }))
   await scPaid
   await new Promise((resolve) => setTimeout(resolve, 30))
-  assert.deepEqual(charges, ['danmaku-key-hold'])
+  assert.deepEqual(charges, ['danmaku-key-plain'])
   assert.deepEqual(refunds, [])
   const returned = waitFor(speaker, 'danmaku.returned')
   try {
     await fetch(base + '/api/live', { method: 'DELETE', headers })
-    assert.equal((await returned).id, 'danmaku-key-sc')
+    assert.equal((await returned).reason, 'ended')
     await new Promise((resolve) => setTimeout(resolve, 30))
-    assert.deepEqual(charges, ['danmaku-key-hold', 'danmaku-key-plain'])
-    assert.deepEqual(refunds, ['danmaku-key-sc'])
+    assert.deepEqual(charges, ['danmaku-key-plain'])
+    assert.deepEqual(refunds.sort(), ['danmaku-key-hold', 'danmaku-key-sc'])
   } finally {
     speaker.close()
   }
+})
+
+test('an expired SC tells the sender the pin time ended and refunds once', async () => {
+  const refunds = []
+  const { base, headers } = await start((token) => token === 'token-1'
+    ? { id: 'user-1', nickname: '小明', avatarUrl: '' }
+    : null, {
+    quoteDanmaku: async (_token, body) => {
+      if (body.itemId === 'hold-1') return { balance: 70, currency: 'diamonds', tier: 'blue', seconds: 90, price: 10, name: '蓝色弹幕' }
+      return { balance: 40, currency: 'diamonds', tier: 'green', seconds: 1, price: 30, name: '绿色弹幕' }
+    },
+    collectDanmaku: async () => ({ balance: 70, currency: 'diamonds', tier: 'blue', seconds: 90, price: 10, name: '蓝色弹幕' }),
+    releaseDanmaku: async (_token, body) => {
+      refunds.push(body.idempotencyKey)
+      return { balance: 100, currency: 'diamonds' }
+    },
+    dialoguePolicy: 'reading',
+  })
+  const speaker = await openSocket(base)
+  speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
+  await nextMessage(speaker)
+  await fetch(base + '/api/live', { method: 'POST', headers })
+  speaker.send(JSON.stringify({ type: 'chat', text: '先占着', itemId: 'hold-1', idempotencyKey: 'danmaku-key-hold' }))
+  await waitFor(speaker, 'chat')
+  const returned = waitFor(speaker, 'danmaku.returned', 3000)
+  speaker.send(JSON.stringify({ type: 'chat', text: '会过期', itemId: 'green-1', idempotencyKey: 'danmaku-key-expire' }))
+  const event = await returned
+  assert.equal(event.id, 'danmaku-key-expire')
+  assert.equal(event.reason, 'timeout')
+  assert.equal(event.price, 30)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.deepEqual(refunds, ['danmaku-key-expire'])
+  speaker.close()
+  const again = await openSocket(base)
+  again.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
+  const mine = await waitFor(again, 'danmaku.mine')
+  assert.equal(mine.items.some((item) => item.id === 'danmaku-key-expire' && item.status === 'returned' && item.price === 30), true)
+  again.close()
+  await fetch(base + '/api/live', { method: 'DELETE', headers })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.deepEqual(refunds.sort(), ['danmaku-key-expire', 'danmaku-key-hold'])
+})
+
+test('closing live refunds an unfinished SC reply and keeps a finished reply charged', async () => {
+  const charges = []
+  const refunds = []
+  const { base, headers } = await start((token) => token === 'token-1'
+    ? { id: 'user-1', nickname: '小明', avatarUrl: '' }
+    : null, {
+    quoteDanmaku: async () => ({ balance: 70, currency: 'diamonds', tier: 'green', seconds: 90, price: 30, name: '绿色弹幕' }),
+    collectDanmaku: async (_token, body) => {
+      charges.push(body.idempotencyKey)
+      return { balance: 70, currency: 'diamonds', tier: 'green', seconds: 90, price: 30, name: '绿色弹幕' }
+    },
+    releaseDanmaku: async (_token, body) => {
+      refunds.push(body.idempotencyKey)
+      return { balance: 100, currency: 'diamonds' }
+    },
+    dialoguePolicy: 'reading',
+    autoSpeak: true,
+  })
+  const speaker = await openSocket(base)
+  speaker.send(JSON.stringify({ type: 'hello', chatToken: 'token-1' }))
+  await nextMessage(speaker)
+  await fetch(base + '/api/live', { method: 'POST', headers })
+  speaker.send(JSON.stringify({ type: 'chat', text: '已说完', itemId: 'green-1', idempotencyKey: 'danmaku-key-done' }))
+  await waitFor(speaker, 'speech')
+  await new Promise((resolve) => setTimeout(resolve, 2200))
+  assert.deepEqual(charges, ['danmaku-key-done'])
+  const speaking = waitFor(speaker, 'speech')
+  speaker.send(JSON.stringify({ type: 'chat', text: '还没说完', itemId: 'green-1', idempotencyKey: 'danmaku-key-open' }))
+  await speaking
+  const returned = waitFor(speaker, 'danmaku.returned')
+  await fetch(base + '/api/live', { method: 'DELETE', headers })
+  const event = await returned
+  assert.equal(event.id, 'danmaku-key-open')
+  assert.equal(event.reason, 'ended')
+  assert.equal(event.price, 30)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.deepEqual(charges, ['danmaku-key-done'])
+  assert.deepEqual(refunds, ['danmaku-key-open'])
+  speaker.close()
 })
 
 async function startWithRecordings() {
@@ -1620,7 +1758,7 @@ test('uploading a role flv packs it to mp4', async () => {
   assert.equal(fs.readdirSync(path.join(recordDir, 'roles', roleId)).some((name) => name.endsWith('.flv') && name !== '1700000000000.flv'), false)
 })
 
-async function startWithBurn({ recordBurn = true, enabled = false, burnEnv = null } = {}) {
+async function startWithBurn({ recordBurn = true, enabled = false, burnEnv = null, burnClip = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-http-burn-'))
   const recordDir = path.join(root, 'recordings')
   const avatarDir = path.join(root, 'avatars')
@@ -1637,7 +1775,7 @@ async function startWithBurn({ recordBurn = true, enabled = false, burnEnv = nul
     avatarDir,
     tempDir: path.join(root, 'burn-tmp'),
     allowed: () => recordBurn && store.loadSchedule().recordBurn === true,
-    burnClip: async () => ({ ok: true }),
+    burnClip: burnClip || (async () => ({ ok: true })),
   })
   const room = createLiveRoom({
     openSession: async () => ({
@@ -1650,7 +1788,7 @@ async function startWithBurn({ recordBurn = true, enabled = false, burnEnv = nul
   })
   const base = await listen(server)
   const { headers } = await adminLogin(base)
-  return { base, headers, catalog, recordDir }
+  return { base, headers, catalog, recordDir, avatarDir }
 }
 
 test('burn routes stay closed when local burn is off', async () => {
@@ -1712,4 +1850,77 @@ test('burn import writes the video and rejects a timeline without it', async () 
   const body = await listed.json()
   assert.equal(body.items[0].id, 'live/import/1700000000000.flv')
   assert.deepEqual(body.items[0].layers, ['AI生成', '主播回复', '公屏', 'SC弹幕'])
+})
+
+test('burn import unpacks a library export zip and keeps the replay timeline', async () => {
+  const { base, headers, catalog, avatarDir } = await startWithBurn({ recordBurn: true, enabled: true })
+  const timeline = {
+    startedAt: 1700000000000,
+    events: [{ at: 1, type: 'danmaku.start', id: 'm1', nickname: '小明', avatarUrl: '/media/avatars/a.jpg', text: '你好', tier: 'blue', price: 10 }],
+  }
+  const zip = buildZip([
+    { name: '1700000000000/1700000000000.mp4', bytes: Buffer.from('....ftypisom') },
+    { name: '1700000000000/1700000000000.overlay.json', bytes: Buffer.from(JSON.stringify(timeline)) },
+    { name: '1700000000000/avatars/a.jpg', bytes: Buffer.from('avatar-bytes') },
+  ])
+  const imported = await fetch(base + '/api/admin/burn/import', {
+    method: 'POST',
+    headers: { ...headers, 'x-filename': encodeURIComponent('1700000000000.zip'), 'x-recording-id': '1700000000000', 'x-kind': 'zip' },
+    body: zip,
+  })
+  assert.equal(imported.status, 200, await imported.clone().text())
+  const saved = await imported.json()
+  assert.equal(saved.overlay, true)
+  assert.equal(saved.events, 1)
+  const video = catalog.fileForAdmin(saved.id)
+  assert.equal(Boolean(video), true)
+  const overlay = JSON.parse(fs.readFileSync(video.replace(/\.[^.]+$/, '.overlay.json'), 'utf8'))
+  assert.equal(overlay.events[0].text, '你好')
+  assert.equal(overlay.events[0].type, 'danmaku.start')
+  assert.equal(fs.readFileSync(path.join(avatarDir, 'a.jpg'), 'utf8'), 'avatar-bytes')
+  const listed = await fetch(base + '/api/admin/burn', { headers })
+  const item = (await listed.json()).items.find((entry) => entry.id === saved.id)
+  assert.deepEqual(item.layers, ['AI生成', '主播回复', '公屏', 'SC弹幕'])
+})
+
+test('deleting a burning recording stops the burn task', async () => {
+  let finished = false
+  let aborted = false
+  let release = () => {}
+  const gate = new Promise((resolve) => { release = resolve })
+  const { base, headers, catalog, recordDir } = await startWithBurn({
+    recordBurn: true,
+    enabled: true,
+    burnClip: async (id, control) => {
+      await gate
+      await control.waitIfPaused()
+      if (control.paused()) {
+        aborted = true
+        return { ok: false, paused: true }
+      }
+      finished = true
+      return { ok: true }
+    },
+  })
+  fs.writeFileSync(path.join(recordDir, 'live-burn.flv'), 'flv-bytes')
+  const id = catalog.list().find((entry) => entry.id === 'live-burn.flv').id
+  const started = await fetch(base + '/api/admin/burn/start', {
+    method: 'POST', headers, body: JSON.stringify({ id }),
+  })
+  assert.equal(started.status, 200)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const burning = await fetch(base + '/api/admin/burn', { headers }).then((res) => res.json())
+  assert.equal(burning.current, id)
+  const removed = await fetch(base + '/api/admin/recordings/' + encodeURIComponent(id), {
+    method: 'DELETE', headers,
+  })
+  assert.equal(removed.status, 200)
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(aborted, true)
+  assert.equal(finished, false)
+  assert.equal(fs.existsSync(path.join(recordDir, 'live-burn.flv')), false)
+  const listed = await fetch(base + '/api/admin/burn', { headers }).then((res) => res.json())
+  assert.equal(listed.current, '')
+  assert.equal(listed.items.some((entry) => entry.id === id), false)
 })

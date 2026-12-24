@@ -32,9 +32,14 @@ function workDirFor(tempDir, id) {
   return path.join(tempDir, String(id || '').replace(/[\\/]/g, '_'))
 }
 
-function layersFor(catalog, id) {
+function overlayInfo(catalog, id) {
   const full = catalog.fileForAdmin(id)
-  if (full && fs.existsSync(overlayPathFor(full)) && readOverlayTimeline(full)) {
+  const timeline = full ? readOverlayTimeline(full) : null
+  return { overlay: Boolean(timeline), events: timeline ? timeline.events.length : 0 }
+}
+
+function layersFor(catalog, id) {
+  if (overlayInfo(catalog, id).overlay) {
     return ['AI生成', '主播回复', '公屏', 'SC弹幕']
   }
   return ['AI生成']
@@ -146,11 +151,13 @@ export function createRecordBurnQueue({
       control.setSegment(index)
       control.progress(Math.min(99, Math.round((Math.min(seconds, index * SEGMENT_SECONDS) / seconds) * 100)))
     }
+    if (control.paused()) return { ok: false, paused: true }
     const parts = fs.readdirSync(work).filter((name) => /^part-\d+\.mp4$/.test(name)).sort().map((name) => path.join(work, name))
     const mp4Id = id.toLowerCase().endsWith('.mp4') ? id : id.replace(/\.[^.]+$/, '.mp4')
     const dest = path.join(recordDir, ...mp4Id.split('/'))
     const tempDest = path.join(work, 'joined.mp4')
     if (!concatBurnSegments({ parts, dest: tempDest })) return { ok: false }
+    if (control.paused()) return { ok: false, paused: true }
     fs.mkdirSync(path.dirname(dest), { recursive: true })
     fs.copyFileSync(tempDest, dest)
     if (mp4Id !== id) {
@@ -171,7 +178,7 @@ export function createRecordBurnQueue({
   function controlFor(item) {
     return {
       paused() {
-        return item.status === 'paused'
+        return item.status === 'paused' || item.status === 'cancelled' || !items.includes(item)
       },
       waitIfPaused() {
         return Promise.resolve()
@@ -206,6 +213,11 @@ export function createRecordBurnQueue({
           result = await runClip(next.id, controlFor(next))
         } catch {
           result = { ok: false }
+        }
+        if (!items.includes(next) || next.status === 'cancelled') {
+          current = ''
+          persist()
+          continue
         }
         if (next.status === 'paused' || result?.paused) {
           next.status = 'paused'
@@ -250,6 +262,7 @@ export function createRecordBurnQueue({
             status: burned ? 'done' : (saved?.status || 'idle'),
             progress: burned ? 100 : (saved?.progress || 0),
             layers: layersFor(catalog, clip.id),
+            ...overlayInfo(catalog, clip.id),
           }
         }),
       }
@@ -289,14 +302,17 @@ export function createRecordBurnQueue({
       return new Promise((resolve) => idleWaiters.push(resolve))
     },
     drop(id) {
-      items = items.filter((item) => item.id !== id)
-      if (current === id) {
+      const clipId = String(id || '')
+      const item = itemFor(clipId)
+      if (item) item.status = 'cancelled'
+      items = items.filter((entry) => entry.id !== clipId)
+      if (current === clipId) {
         current = ''
         stopBurnEncode()
       }
-      wakePaused(id)
+      wakePaused(clipId)
       persist()
-      const work = workDirFor(tempDir, id)
+      const work = workDirFor(tempDir, clipId)
       try { fs.rmSync(work, { recursive: true, force: true }) } catch { /* 临时目录下次再清 */ }
     },
   }

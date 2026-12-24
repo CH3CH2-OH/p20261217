@@ -43,7 +43,12 @@ const sendPrice = document.querySelector<HTMLElement>('#rt-send-price')!
 const tierPicked = document.querySelector<HTMLElement>('#rt-tier-picked')!
 const changeTier = document.querySelector<HTMLButtonElement>('#rt-change-tier')!
 const tierDefaultToast = document.querySelector<HTMLElement>('#rt-tier-default-toast')!
+const watchToast = document.querySelector<HTMLElement>('#rt-watch-toast')!
 let tierDefaultToastTimer = 0
+let watchToastTimer = 0
+let watchToastLeaveTimer = 0
+const watchToastQueue: string[] = []
+let watchToastBusy = false
 const chargeConfirm = document.querySelector<HTMLElement>('#rt-charge-confirm')!
 const chargeTitle = document.querySelector<HTMLElement>('#rt-charge-title')!
 const chargeDetail = document.querySelector<HTMLElement>('#rt-charge-detail')!
@@ -97,6 +102,8 @@ export function fitRolePhone(target = phone) {
   if (!target.clientWidth) return
   const scale = target.clientWidth / 420
   target.style.setProperty('--phone-scale', String(scale))
+  embed.scrollTop = 0
+  embed.scrollLeft = 0
 }
 
 function tierTone(name: string) {
@@ -120,10 +127,36 @@ function closeReportSheet() {
   reportReason.value = ''
 }
 
+function showWatchToast(message: string) {
+  if (!message) return
+  watchToastQueue.push(message)
+  if (!watchToastBusy) pumpWatchToast()
+}
+
+function pumpWatchToast() {
+  const message = watchToastQueue.shift()
+  if (!message) {
+    watchToastBusy = false
+    return
+  }
+  watchToastBusy = true
+  watchToast.textContent = message
+  watchToast.hidden = false
+  watchToast.classList.remove('is-leaving')
+  window.clearTimeout(watchToastTimer)
+  window.clearTimeout(watchToastLeaveTimer)
+  watchToastTimer = window.setTimeout(() => {
+    watchToast.classList.add('is-leaving')
+    watchToastLeaveTimer = window.setTimeout(() => {
+      watchToast.hidden = true
+      watchToast.classList.remove('is-leaving')
+      pumpWatchToast()
+    }, 240)
+  }, 1500)
+}
+
 function showReportToast() {
-  reportToast.hidden = false
-  window.clearTimeout(reportToastTimer)
-  reportToastTimer = window.setTimeout(() => { reportToast.hidden = true }, 2000)
+  showWatchToast('✓ 举报已提交')
 }
 
 function addScreen(nickname: string, text: string, tier = '', id = '', kind = 'chat', from = 'viewer') {
@@ -140,9 +173,14 @@ function addScreen(nickname: string, text: string, tier = '', id = '', kind = 'c
   body.textContent = text
   item.append(who, body)
   screenList.append(item)
-  while (screenList.children.length > 50) {
-    if (screenList.firstElementChild === reportLine) hideReportChip()
-    screenList.firstElementChild?.remove()
+  const ordinary = [...screenList.children].filter((line) => {
+    const item = line as HTMLElement
+    return item.dataset.kind !== 'gift' && item.dataset.from !== 'character' && !item.dataset.tier
+  })
+  while (ordinary.length > 50) {
+    const dropped = ordinary.shift()
+    if (dropped === reportLine) hideReportChip()
+    dropped?.remove()
   }
 }
 
@@ -179,10 +217,7 @@ function renderMine() {
 }
 
 function showTierDefaultToast(item: Product) {
-  tierDefaultToast.textContent = defaultDanmakuCopy({ name: item.name, price: item.exchangePrice })
-  tierDefaultToast.hidden = false
-  window.clearTimeout(tierDefaultToastTimer)
-  tierDefaultToastTimer = window.setTimeout(() => { tierDefaultToast.hidden = true }, 4000)
+  showWatchToast(defaultDanmakuCopy({ name: item.name, price: item.exchangePrice }))
 }
 
 function applyDefaultDanmaku() {
@@ -294,7 +329,14 @@ async function loadProducts() {
   applyDefaultDanmaku()
 }
 
+function roleTestFetch(path: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers)
+  headers.set('authorization', `Bearer ${sessionStorage.getItem('live.admin.session') || ''}`)
+  return fetch(path, { ...init, headers })
+}
+
 function addDanmaku(line: ChatLine) {
+  if (line.from === 'character') return
   if (!line.tier) return
   const chip = document.createElement('button')
   chip.type = 'button'
@@ -312,7 +354,7 @@ function addDanmaku(line: ChatLine) {
 }
 
 export async function paintRoleTestRoom() {
-  const response = await fetch('/api/admin/role-test')
+  const response = await roleTestFetch('/api/admin/role-test')
   const state = await response.json().catch(() => ({}))
   caption.hidden = !state.caption
   captionHost.textContent = `${state.hostName || hostName.textContent || '主播'}:`
@@ -328,7 +370,7 @@ export async function paintRoleTestRoom() {
 
 async function postChat(text: string) {
   const tone = selected ? tierTone(selected.name) : ''
-  const response = await fetch('/api/admin/role-test/chat', {
+  const response = await roleTestFetch('/api/admin/role-test/chat', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -387,12 +429,14 @@ export async function startRoleTestRoom(start: { hostName: string, aspectRatio: 
   if (!start.playbackUrl) throw new Error('测试画面地址缺失')
   phone.classList.add('is-live')
   embed.hidden = false
+  embed.scrollTop = 0
+  embed.scrollLeft = 0
   fitRolePhone()
   showRoleTestProgress({ stage: '正在加载画面', stages })
   await new Promise<void>((resolve, reject) => {
     const timer = window.setTimeout(() => pictureWait?.(new Error('画面加载超时')), 25000)
     const watch = window.setInterval(() => {
-      fetch('/api/admin/role-test').then((response) => response.json()).then((state) => {
+      roleTestFetch('/api/admin/role-test').then((response) => response.json()).then((state) => {
         if (state.status !== 'live' && state.status !== 'starting') pictureWait?.(new Error('测试画面已结束'))
       }).catch(() => {})
     }, 500)
@@ -449,6 +493,8 @@ export function stopRoleTestRoom() {
   video.muted = true
   video.removeAttribute('src')
   embed.hidden = true
+  embed.scrollTop = 0
+  embed.scrollLeft = 0
   phone.classList.remove('is-live')
   hideRoleTestProgress()
   chargeConfirm.hidden = true

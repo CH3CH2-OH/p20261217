@@ -131,7 +131,9 @@ test('my sc lists only danmaku that have not disappeared', () => {
   assert.deepEqual(mineCardCopy(waiting, 0), { meta: '绿色 SC · 待回复 · 05:59', text: '你会推荐哪本书?' })
   assert.equal(mineCardCopy({ tier: 'yellow', status: 'replying', text: '岚', seconds: 30, sentAt: 0, price: 20 }, 0).meta, '黄色 SC · 正在回复')
   assert.equal(mineCardCopy({ tier: 'red', status: 'replied', text: '有', seconds: 30, sentAt: 0, price: 20 }, 0).meta, '红色 SC · 已回复')
-  assert.equal(mineCardCopy({ tier: 'blue', status: 'returned', text: '结束', seconds: 30, sentAt: 0, price: 50 }, 0).meta, '蓝色 SC · 已退回 50 KK币')
+  assert.equal(mineCardCopy({ tier: 'blue', status: 'returned', text: '结束', seconds: 30, sentAt: 0, price: 50 }, 0).meta, '蓝色 SC · 已退回')
+  assert.equal(mineStillVisible({ tier: 'blue', status: 'returned', text: '结束', seconds: 30, sentAt: 0, price: 50 }, 40000), true)
+  assert.equal(mineStillVisible({ tier: 'blue', status: 'replied', text: '结束', seconds: 30, sentAt: 0, price: 50 }, 40000), true)
   assert.deepEqual(mineCardCopy({ tier: 'plain', status: 'waiting', text: '4444', seconds: 0, sentAt: 0, price: 1 }, 0), { meta: '普通弹幕 · 未回复', text: '4444' })
   assert.equal(mineCardCopy({ tier: '', status: 'waiting', text: '4444', seconds: 0, sentAt: 0, price: 1 }, 0).meta, '普通弹幕 · 未回复')
   assert.equal(mineCardCopy({ tier: 'plain', status: 'replying', text: '4444', seconds: 0, sentAt: 0, price: 1 }, 0).meta, '普通弹幕 · 正在回复')
@@ -182,7 +184,7 @@ test('selected sc copy names the tier, the switch chip, and the charge', () => {
   })
   assert.equal(tierChoiceCopy({ tone: 'plain', price: 1 }).chip, '普通弹幕 · 换档')
   assert.equal(tierChoiceCopy({ tone: 'plain', price: 1 }).title, '确认发送普通弹幕?')
-  assert.equal(tierChoiceCopy({ tone: 'plain', price: 1 }).detail, '发送后先冻结 1 KK 币，数字人开始读取后再扣除；未回复也不退回')
+  assert.equal(tierChoiceCopy({ tone: 'plain', price: 1 }).detail, '发送后立即扣除 1 KK 币；未回复也不退回')
 })
 
 test('viewer tier duration is shown in minutes', () => {

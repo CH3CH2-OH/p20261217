@@ -96,6 +96,43 @@ body.admin .tabs {
   background: white;
   border-radius: 10px;
 }
+.viewer-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.viewer-card-head h3 {
+  margin: 0;
+}
+.viewer-card-head button {
+  background: #5544c8;
+  border-radius: 8px;
+  padding: 6px 14px;
+  width: auto;
+}
+.viewer-day {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #eceef5;
+}
+.viewer-day h4 {
+  margin: 0 0 8px;
+  color: #20243a;
+  font-size: 16px;
+}
+.viewer-spends {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  display: grid;
+  gap: 6px;
+}
+.viewer-spends li {
+  color: #3d4158;
+  font-size: 14px;
+}
 body.admin #toast {
   position: fixed;
   left: 50%;
@@ -155,13 +192,19 @@ body.admin .report-board {
 .role-board #new-role,
 .role-actions button,
 .library-actions button,
+.library-toolbar button,
 .burn-actions button,
 .burn-toolbar button,
-.product-board #save-products {
+.product-board #save-products,
+.product-board #refresh-products {
   background: #5544c8;
   border-radius: 8px;
   padding: 6px 14px;
   width: auto;
+}
+.product-actions {
+  display: flex;
+  gap: 8px;
 }
 .product-board,
 .report-board {
@@ -331,6 +374,7 @@ body.admin .report-board {
 .role-block h3 { margin: 0 0 12px; font-size: 16px; color: #20243a; }
 .role-block-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .role-block-head h3 { margin: 0; }
+.role-block-head #role-add-replay { margin-left: auto; }
 .role-basic-row { display: grid; grid-template-columns: 1.3fr .7fr 1.3fr; gap: 12px; }
 .role-config-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .role-config-row label, .role-block > label { display: grid; gap: 6px; }
@@ -670,6 +714,16 @@ button.replay-thumb {
   margin: 0 0 12px;
   box-sizing: border-box;
 }
+.library-toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.library-pick {
+  display: flex;
+  align-items: center;
+  margin: 0 4px 8px;
+}
 .library-actions {
   display: flex;
   gap: 8px;
@@ -693,6 +747,7 @@ button.replay-thumb {
   align-items: center;
   gap: 8px;
   color: #20243a;
+  white-space: nowrap;
 }
 .burn-list {
   display: flex;
@@ -704,6 +759,11 @@ button.replay-thumb {
   border-radius: 16px;
   padding: 16px 18px;
   box-shadow: 0 8px 24px rgba(32, 36, 58, 0.06);
+}
+.burn-pick {
+  display: flex;
+  align-items: center;
+  margin: 0 0 8px;
 }
 .burn-card h3 {
   margin: 0 0 8px;
@@ -731,6 +791,10 @@ button.replay-thumb {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+.burn-actions button:disabled {
+  background: #a8a29e;
+  cursor: not-allowed;
 }
 #replay-list {
   display: grid;
@@ -1622,6 +1686,30 @@ body.watch #studio .ai-mark {
   font-size: 16px;
   font-weight: 700;
 }
+:is(body.watch, .watch-embed) .watch-toast {
+  position: absolute;
+  z-index: 20;
+  left: 50%;
+  top: calc(var(--watch-room-bar, 72px) + 8px);
+  transform: translateX(-50%);
+  margin: 0;
+  max-width: calc(100% - 32px);
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: rgba(32, 32, 40, 0.92);
+  color: white;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  text-align: center;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 240ms ease, transform 240ms ease;
+}
+:is(body.watch, .watch-embed) .watch-toast.is-leaving {
+  opacity: 0;
+  transform: translate(-50%, 12px);
+}
 :is(body.watch, .watch-embed) .report-toast {
   position: absolute;
   z-index: 10;
@@ -2378,9 +2466,13 @@ body.watch.is-resting .mask { color: #a1a1aa; }
   width: 100%;
   height: 640px;
   overflow: hidden;
+  overflow: clip;
   background: #37334D;
 }
 .watch-embed-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
   width: 420px;
   height: calc(640px / var(--phone-scale));
   transform: scale(var(--phone-scale));
@@ -2392,9 +2484,11 @@ body.watch.is-resting .mask { color: #a1a1aa; }
   min-height: 100%;
   height: 100%;
 }
-.watch-embed .watch-studio .stage video {
+#role-test-live .watch-studio .stage video {
   top: var(--watch-room-bar);
+  right: 0;
   bottom: auto;
+  left: 0;
   height: calc(100% - var(--watch-room-bar));
   object-fit: cover;
   object-position: center top;

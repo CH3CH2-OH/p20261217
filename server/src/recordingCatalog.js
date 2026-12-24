@@ -210,7 +210,7 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
     library(roles) {
       const known = Array.isArray(roles) ? roles : []
       const knownIds = new Set(known.map((role) => role.id))
-      const items = listed()
+      const items = listed().filter((item) => item.source !== 'upload' && !this.isBurned(item.id))
       const groups = []
       for (const role of known) {
         const recordings = items.filter((item) => item.roleId === role.id)

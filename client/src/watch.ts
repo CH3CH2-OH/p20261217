@@ -182,9 +182,14 @@ const reportReason = document.querySelector<HTMLTextAreaElement>('#report-reason
 const reportError = document.querySelector<HTMLElement>('#report-error')!
 const reportSubmit = document.querySelector<HTMLButtonElement>('#report-submit')!
 const reportToast = document.querySelector<HTMLElement>('#report-toast')!
+const watchToast = document.querySelector<HTMLElement>('#watch-toast')!
 let reportLine: HTMLElement | null = null
 let reporting: { id: string, nickname: string, text: string } | null = null
 let reportToastTimer = 0
+let watchToastTimer = 0
+let watchToastLeaveTimer = 0
+const watchToastQueue: string[] = []
+let watchToastBusy = false
 const danmakuTrack = document.querySelector<HTMLElement>('#danmaku-track')!
 const danmakuDetail = document.querySelector<HTMLElement>('#danmaku-detail')!
 const danmakuDetailMeta = document.querySelector<HTMLElement>('#danmaku-detail-meta')!
@@ -375,11 +380,36 @@ function tierSummaryText(item: { name: string, exchangePrice: number }) {
   return `${item.name} · ${diamondLabel(item.exchangePrice)}`
 }
 
+function showWatchToast(message: string) {
+  if (!message) return
+  watchToastQueue.push(message)
+  if (!watchToastBusy) pumpWatchToast()
+}
+
+function pumpWatchToast() {
+  const message = watchToastQueue.shift()
+  if (!message) {
+    watchToastBusy = false
+    return
+  }
+  watchToastBusy = true
+  watchToast.textContent = message
+  watchToast.hidden = false
+  watchToast.classList.remove('is-leaving')
+  window.clearTimeout(watchToastTimer)
+  window.clearTimeout(watchToastLeaveTimer)
+  watchToastTimer = window.setTimeout(() => {
+    watchToast.classList.add('is-leaving')
+    watchToastLeaveTimer = window.setTimeout(() => {
+      watchToast.hidden = true
+      watchToast.classList.remove('is-leaving')
+      pumpWatchToast()
+    }, 240)
+  }, 1500)
+}
+
 function showTierDefaultToast(item: { name: string, exchangePrice: number }) {
-  tierDefaultToast.textContent = defaultDanmakuCopy({ name: item.name, price: item.exchangePrice })
-  tierDefaultToast.hidden = false
-  window.clearTimeout(tierDefaultToastTimer)
-  tierDefaultToastTimer = window.setTimeout(() => { tierDefaultToast.hidden = true }, 4000)
+  showWatchToast(defaultDanmakuCopy({ name: item.name, price: item.exchangePrice }))
 }
 
 function applyDefaultDanmaku() {
@@ -615,10 +645,33 @@ function deleteMine(key: string) {
   if (index < 0) return
   mines.splice(index, 1)
   if (openMineKey === key) openMineKey = ''
+  saveMines()
   renderMine()
 }
 
-function rememberMine(danmaku: { id?: string, tier: string, seconds: number, name: string, price: number }, text: string, sentAt = Date.now()) {
+function mineStoreKey() {
+  return player?.id ? `live.mine.${player.id}` : ''
+}
+
+function saveMines() {
+  const key = mineStoreKey()
+  if (!key) return
+  localStorage.setItem(key, JSON.stringify(mines))
+}
+
+function loadMines() {
+  const key = mineStoreKey()
+  mines.splice(0, mines.length)
+  if (!key) return
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || '[]')
+    if (Array.isArray(saved)) mines.push(...saved)
+  } catch {
+    mines.splice(0, mines.length)
+  }
+}
+
+function rememberMine(danmaku: { id?: string, tier: string, seconds: number, name: string, price: number, status?: MineDanmaku['status'] }, text: string, sentAt = Date.now()) {
   const id = danmaku.id || ''
   if (id && mines.some((item) => item.id === id)) return
   const tier = danmaku.tier === 'blue' || danmaku.tier === 'green' || danmaku.tier === 'yellow' || danmaku.tier === 'red'
@@ -632,31 +685,65 @@ function rememberMine(danmaku: { id?: string, tier: string, seconds: number, nam
     seconds: danmaku.seconds,
     price: danmaku.price,
     sentAt: Number.isFinite(sentAt) ? sentAt : Date.now(),
-    status: 'waiting',
+    status: danmaku.status === 'returned' || danmaku.status === 'replied' || danmaku.status === 'replying' ? danmaku.status : 'waiting',
   })
   minePageIndex = 0
+  saveMines()
   renderMine()
 }
 
-function noteReply(text: string, start?: number, end?: number, id = '') {
+function noteReply(text: string, id = '') {
   const mine = mines.find((item) => item.status === 'waiting' && ((id && item.id === id) || item.text === text))
   if (!mine) return
   mine.status = 'replying'
-  const span = Number(end) - Number(start)
-  const wait = Number.isFinite(span) && span > 0 && span < 600 ? span * 1000 : 4000
-  window.setTimeout(() => {
-    if (mine.status === 'replying') mine.status = 'replied'
-    renderMine()
-  }, wait)
+  saveMines()
   renderMine()
 }
 
-function returnMine(id = '') {
+function finishReply() {
+  for (const mine of mines) {
+    if (mine.status === 'replying') mine.status = 'replied'
+  }
+  saveMines()
+  renderMine()
+}
+
+function returnNotice(reason: string, price: number) {
+  const amount = Number.isFinite(price) ? price : 0
+  if (reason === 'ended') return `直播已结束，你的 SC 未完成回复，${amount} KK 币将退回你的账户`
+  return `你的 SC 已超过置顶时限并被移除，花费的 ${amount} KK 币将退回你的账户`
+}
+
+function returnMine(id = '', reason = 'timeout', price?: number) {
   for (const item of mines) {
     if (id && item.id !== id) continue
     if (item.tier === 'plain') continue
-    if (item.status === 'waiting') item.status = 'returned'
+    if (item.status === 'replied' || item.status === 'returned') continue
+    item.status = 'returned'
+    if (id) showWatchToast(returnNotice(reason, price ?? item.price))
   }
+  saveMines()
+  renderMine()
+}
+
+function mergeMineResults(items: { id?: string, tier?: string, text?: string, seconds?: number, price?: number, sentAt?: number, status?: MineDanmaku['status'] }[]) {
+  for (const item of items || []) {
+    if (!item?.id) continue
+    const mine = mines.find((entry) => entry.id === item.id)
+    if (!mine) {
+      rememberMine({
+        id: item.id,
+        tier: item.tier || '',
+        seconds: Number.isInteger(item.seconds) ? item.seconds : 0,
+        name: '',
+        price: kkAmount(item.price) ?? 0,
+        status: item.status,
+      }, item.text || '', Number(item.sentAt))
+      continue
+    }
+    if (item.status === 'returned' || item.status === 'replied') mine.status = item.status
+  }
+  saveMines()
   renderMine()
 }
 
@@ -804,7 +891,8 @@ window.setInterval(() => {
 
 const danmakuIds = new Set<string>()
 
-function addDanmaku(event: { id?: string, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number }, source?: HTMLElement) {
+function addDanmaku(event: { id?: string, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, from?: string }, source?: HTMLElement) {
+  if (event.from === 'character') return
   if (event.tier !== 'blue' && event.tier !== 'green' && event.tier !== 'yellow' && event.tier !== 'red') return
   if (event.id && (danmakuIds.has(event.id) || danmakuTrack.querySelector(`[data-id="${CSS.escape(event.id)}"]`))) return
   if (event.id) danmakuIds.add(event.id)
@@ -1002,9 +1090,7 @@ function closeReportSheet() {
 }
 
 function showReportToast() {
-  reportToast.hidden = false
-  window.clearTimeout(reportToastTimer)
-  reportToastTimer = window.setTimeout(() => { reportToast.hidden = true }, 2000)
+  showWatchToast('✓ 举报已提交')
 }
 
 function openReportSheet() {
@@ -1069,9 +1155,14 @@ function addScreen(event: { id?: string, nickname?: string, text: string, tier?:
   item.append(who, text)
   const stuck = screen.scrollHeight - screen.scrollTop - screen.clientHeight < 28
   screenList.append(item)
-  while (screenList.children.length > 50) {
-    if (screenList.firstElementChild === reportLine) hideReportChip()
-    screenList.firstElementChild?.remove()
+  const ordinary = [...screenList.children].filter((line) => {
+    const item = line as HTMLElement
+    return item.dataset.kind !== 'gift' && item.dataset.from !== 'character' && !item.dataset.tier
+  })
+  while (ordinary.length > 50) {
+    const dropped = ordinary.shift()
+    if (dropped === reportLine) hideReportChip()
+    dropped?.remove()
   }
   if (stuck) screen.scrollTop = screen.scrollHeight
   return item
@@ -1491,6 +1582,7 @@ function refreshLobby() {
 function showCaption(event: { say?: string, hostName?: string, replyTo?: { id?: string, nickname?: string, text?: string } | null, start?: number, end?: number }) {
   const say = event.say || ''
   if (!say) {
+    finishReply()
     caption.hidden = true
     captionContext.hidden = true
     captionContext.textContent = ''
@@ -1498,7 +1590,7 @@ function showCaption(event: { say?: string, hostName?: string, replyTo?: { id?: 
     return
   }
   const reply = event.replyTo?.text ? event.replyTo : null
-  if (reply?.text) noteReply(reply.text, event.start, event.end, reply.id || '')
+  if (reply?.text) noteReply(reply.text, reply.id || '')
   captionContext.hidden = !reply
   captionContext.textContent = reply ? `正在回复 · ${reply.nickname || '观众'}: ${reply.text}` : ''
   captionHost.textContent = `${event.hostName || hostName.textContent || '主播'}:`
@@ -1506,7 +1598,7 @@ function showCaption(event: { say?: string, hostName?: string, replyTo?: { id?: 
   caption.hidden = false
 }
 
-function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?: string, replyTo?: { id?: string, nickname?: string, text?: string } | null, start?: number, end?: number, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, error?: string, reason?: string, status?: string, playbackUrl?: string, caption?: string, chats?: { id?: string, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, from?: string }[], count?: number, viewers?: { nickname?: string, avatarUrl?: string }[], name?: string, emoji?: string, balance?: number, currency?: string, from?: string }) {
+function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?: string, replyTo?: { id?: string, nickname?: string, text?: string } | null, start?: number, end?: number, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, error?: string, reason?: string, status?: string, playbackUrl?: string, caption?: string, chats?: { id?: string, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, from?: string }[], items?: { id?: string, tier?: string, text?: string, seconds?: number, price?: number, sentAt?: number, status?: MineDanmaku['status'] }[], count?: number, viewers?: { nickname?: string, avatarUrl?: string }[], name?: string, emoji?: string, balance?: number, currency?: string, from?: string }) {
   if (event.type === 'audience') showAudience(event)
   if (event.type === 'speech') showCaption(event)
   if (event.type === 'chat') {
@@ -1535,8 +1627,9 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
     if (typeof event.balance === 'number') showBalance(event.balance, event.currency)
     releaseChosenTier()
   }
+  if (event.type === 'danmaku.mine') mergeMineResults(event.items || [])
   if (event.type === 'danmaku.returned') {
-    returnMine(event.id || '')
+    returnMine(event.id || '', event.reason || 'timeout', kkAmount(event.price) ?? undefined)
     if (event.id) removePosted(event.id)
     if (typeof event.balance === 'number') showBalance(event.balance, event.currency)
   }
@@ -1572,7 +1665,6 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
     hideLivePlay()
     status.textContent = closedReason(event.reason)
     caption.hidden = true
-    returnMine()
     skipChargeConfirm = false
   }
   if (event.type === 'live.state') {
@@ -1653,6 +1745,7 @@ function showPlayer(next: { id: string, nickname: string, avatarUrl: string, cha
   localStorage.setItem(playerKey, raw)
   sessionStorage.removeItem(guestKey)
   player = next
+  loadMines()
   gate.hidden = true
   closeLoginDialog()
   loginError.textContent = ''

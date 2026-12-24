@@ -204,7 +204,7 @@ function presentSchedule(store, scheduler) {
   }
 }
 
-export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null, recordBurn = recordBurnEnabled(), avatarDir = '', burnQueue = null, burnEnv = null }) {
+export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null, viewerActivity = null, recordBurn = recordBurnEnabled(), avatarDir = '', burnQueue = null, burnEnv = null }) {
   const sessions = adminUsers ? createAdminSessions({ users: adminUsers }) : null
   function currentAdmin(req) {
     return sessions?.userFor(bearer(req)) || ''
@@ -256,6 +256,22 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
       if (adminLoginLogs && req.method === 'GET' && url.pathname === '/api/admin/login-logs') {
         if (!requireAdmin(req, res)) return
         return send(res, 200, { logs: adminLoginLogs.list() })
+      }
+      if (viewerActivity && req.method === 'GET' && url.pathname === '/api/admin/viewers') {
+        if (!requireAdmin(req, res)) return
+        return send(res, 200, viewerActivity.list())
+      }
+      if (viewerActivity && req.method === 'GET' && url.pathname.startsWith('/api/admin/viewers/')) {
+        if (!requireAdmin(req, res)) return
+        let id = url.pathname.slice('/api/admin/viewers/'.length)
+        try { id = decodeURIComponent(id) } catch { /* keep the raw path id */ }
+        const user = viewerActivity.get(id)
+        if (!user) return send(res, 404, { error: '没有这个用户' })
+        let balance = null
+        if (shop && typeof shop.balanceFor === 'function') {
+          try { balance = await shop.balanceFor(user.id) } catch { balance = null }
+        }
+        return send(res, 200, { user, balance })
       }
       if (adminUsers && req.method === 'POST' && url.pathname === '/api/admin/logout') {
         sessions.logout(bearer(req))
@@ -404,6 +420,7 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
       if (shop && req.method === 'PUT' && url.pathname === '/api/admin/products') {
         return send(res, 200, await shop.save(await readBody(req)))
       }
+      if (shop && req.method === 'POST' && url.pathname === '/api/admin/products/refresh') return send(res, 200, await shop.refresh())
       if (shop && req.method === 'GET' && url.pathname === '/api/products') return send(res, 200, await shop.publicList())
       if (shop && req.method === 'GET' && url.pathname === '/api/funloom/wallet') return send(res, 200, await shop.wallet(chatToken(req)))
       if (shop && req.method === 'POST' && url.pathname === '/api/funloom/recharge') {
@@ -621,7 +638,9 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
             }
             await packFinishedFlvs({ recordDir: catalog.rootDir(), catalog })
             const packedId = catalog.list().find((item) => path.basename(item.id).replace(/\.[^.]+$/, '') === path.basename(imported).replace(/\.[^.]+$/, ''))?.id || imported
-            return send(res, 200, { ok: true, id: packedId })
+            const packedFull = catalog.fileForAdmin(packedId)
+            const timeline = packedFull ? readOverlayTimeline(packedFull) : null
+            return send(res, 200, { ok: true, id: packedId, overlay: Boolean(timeline), events: timeline ? timeline.events.length : 0 })
           }
           if (kind !== 'video') return send(res, 400, { error: '导入类型不正确' })
           const ext = path.extname(filename || recordingId).toLowerCase() || '.flv'
@@ -760,8 +779,14 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
           return send(res, 200, catalog.library(libraryRoles(store)))
         }
         if (req.method === 'DELETE') {
-          catalog.remove(id)
           burnQueue?.drop?.(id)
+          try {
+            catalog.remove(id)
+          } catch (error) {
+            if (error.status !== 409) throw error
+            await new Promise((resolve) => setTimeout(resolve, 80))
+            catalog.remove(id)
+          }
           return send(res, 200, catalog.library(libraryRoles(store)))
         }
       }

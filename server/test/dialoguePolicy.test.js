@@ -111,12 +111,12 @@ test('reading policy finishes the current line before a higher tier', async () =
   await policy.offer({ id: 'yellow-1', text: '黄', nickname: '丙', tier: 'yellow', seconds: 30, sentAt: 2 })
   assert.deepEqual(sent, ['蓝'])
   policy.spoken({ start: 0, end: 2 })
-  await time.advance(1999)
+  await time.advance(3999)
   assert.deepEqual(sent, ['蓝'])
   await time.advance(1)
   assert.deepEqual(sent, ['蓝', '红'])
   policy.spoken({ start: 2, end: 3 })
-  await time.advance(1000)
+  await time.advance(3000)
   assert.deepEqual(sent, ['蓝', '红', '黄'])
   assert.deepEqual(returned, [])
 })
@@ -137,14 +137,128 @@ test('reading policy draws one unread ordinary line only when no paid line is wa
   await policy.offer({ id: 'sc', text: '红', nickname: '丙', tier: 'red', seconds: 10, sentAt: 3 })
   assert.deepEqual(sent, ['占着'])
   policy.spoken({ start: 0, end: 1 })
-  await time.advance(1000)
+  await time.advance(3000)
   assert.deepEqual(sent, ['占着', '红'])
   policy.spoken({ start: 1, end: 2 })
-  await time.advance(1000)
+  await time.advance(3000)
   assert.deepEqual(sent, ['占着', '红', '乙'])
   policy.spoken({ start: 2, end: 3 })
   await time.advance(1000)
   assert.deepEqual(sent, ['占着', '红', '乙', '甲'])
+})
+
+test('reading policy waits two seconds after an SC reply before the next higher SC', async () => {
+  const sent = []
+  const time = fakeTime()
+  const policy = createDialoguePolicy('reading', {
+    now: time.now,
+    schedule: time.schedule,
+    cancel: time.cancel,
+    deliver: async (line) => sent.push(line.text),
+  })
+  await policy.offer({ id: 'blue-1', text: '蓝', nickname: '甲', tier: 'blue', seconds: 30, sentAt: 0 })
+  await policy.offer({ id: 'yellow-1', text: '黄', nickname: '乙', tier: 'yellow', seconds: 30, sentAt: 1 })
+  await policy.offer({ id: 'red-1', text: '红', nickname: '丙', tier: 'red', seconds: 30, sentAt: 2 })
+  await policy.offer({ id: 'plain-1', text: '普通', nickname: '丁', tier: '', seconds: 0, sentAt: 3 })
+  assert.deepEqual(sent, ['蓝'])
+  policy.spoken({ start: 0, end: 1 })
+  await time.advance(1000)
+  assert.deepEqual(sent, ['蓝'])
+  await time.advance(1999)
+  assert.deepEqual(sent, ['蓝'])
+  await time.advance(1)
+  assert.deepEqual(sent, ['蓝', '红'])
+  policy.spoken({ start: 1, end: 2 })
+  await time.advance(3000)
+  assert.deepEqual(sent, ['蓝', '红', '黄'])
+  policy.spoken({ start: 2, end: 3 })
+  await time.advance(2999)
+  assert.deepEqual(sent, ['蓝', '红', '黄'])
+  await time.advance(1)
+  assert.deepEqual(sent, ['蓝', '红', '黄', '普通'])
+})
+
+test('reading policy walks ordinary public lines after the SC area is empty', async () => {
+  const sent = []
+  const time = fakeTime()
+  const policy = createDialoguePolicy('reading', {
+    now: time.now,
+    schedule: time.schedule,
+    cancel: time.cancel,
+    random: () => 0,
+    deliver: async (line) => sent.push(line.text),
+  })
+  await policy.offer({ id: 'sc', text: '红', nickname: '丙', tier: 'red', seconds: 30, sentAt: 0 })
+  await policy.offer({ id: 'p1', text: '甲', nickname: '甲', tier: '', seconds: 0, sentAt: 1 })
+  await policy.offer({ id: 'p2', text: '乙', nickname: '乙', tier: '', seconds: 0, sentAt: 2 })
+  assert.deepEqual(sent, ['红'])
+  policy.spoken({ start: 0, end: 1 })
+  await time.advance(3000)
+  assert.deepEqual(sent, ['红', '甲'])
+  policy.spoken({ start: 1, end: 2 })
+  await time.advance(1000)
+  assert.deepEqual(sent, ['红', '甲', '乙'])
+})
+
+test('reading policy draws a random unreplied ordinary line and skips it after the reply finishes', async () => {
+  const sent = []
+  const time = fakeTime()
+  const rolls = [0.99, 0]
+  const policy = createDialoguePolicy('reading', {
+    now: time.now,
+    schedule: time.schedule,
+    cancel: time.cancel,
+    random: () => rolls.shift() ?? 0,
+    deliver: async (line) => sent.push(line.text),
+  })
+  await policy.offer({ id: 'hold', text: '占着', nickname: '丁', tier: 'blue', seconds: 30, sentAt: 0 })
+  await policy.offer({ id: 'p1', text: '甲', nickname: '甲', tier: '', seconds: 0, sentAt: 1 })
+  await policy.offer({ id: 'p2', text: '乙', nickname: '乙', tier: '', seconds: 0, sentAt: 2 })
+  policy.spoken({ start: 0, end: 1 })
+  await time.advance(3000)
+  assert.deepEqual(sent, ['占着', '乙'])
+  policy.spoken({ start: 1, end: 2 })
+  await time.advance(999)
+  assert.deepEqual(sent, ['占着', '乙'])
+  await time.advance(1)
+  assert.deepEqual(sent, ['占着', '乙', '甲'])
+  policy.spoken({ start: 2, end: 3 })
+  await time.advance(1000)
+  assert.deepEqual(sent, ['占着', '乙', '甲'])
+})
+
+test('reading policy waits for a new ordinary line when every current ordinary line is already replied', async () => {
+  const sent = []
+  const time = fakeTime()
+  const policy = createDialoguePolicy('reading', {
+    now: time.now,
+    schedule: time.schedule,
+    cancel: time.cancel,
+    random: () => 0,
+    deliver: async (line) => sent.push(line.text),
+  })
+  await policy.offer({ id: 'p1', text: '甲', nickname: '甲', tier: '', seconds: 0, sentAt: 0 })
+  assert.deepEqual(sent, ['甲'])
+  policy.spoken({ start: 0, end: 1 })
+  await time.advance(1000)
+  assert.deepEqual(sent, ['甲'])
+  await policy.offer({ id: 'p2', text: '乙', nickname: '乙', tier: '', seconds: 0, sentAt: 1 })
+  assert.deepEqual(sent, ['甲', '乙'])
+})
+
+test('reading policy ignores host replies on the public screen', async () => {
+  const sent = []
+  const time = fakeTime()
+  const policy = createDialoguePolicy('reading', {
+    now: time.now,
+    schedule: time.schedule,
+    cancel: time.cancel,
+    deliver: async (line) => sent.push(line.text),
+  })
+  await policy.offer({ id: 'host-plain', text: '主播回复', nickname: '主播', from: 'character', tier: '', seconds: 0, sentAt: 0 })
+  await policy.offer({ id: 'host-sc', text: '主播SC', nickname: '主播', from: 'character', tier: 'red', seconds: 30, sentAt: 1 })
+  await policy.offer({ id: 'plain-1', text: '普通', nickname: '甲', from: 'viewer', tier: '', seconds: 0, sentAt: 2 })
+  assert.deepEqual(sent, ['普通'])
 })
 
 test('reading policy returns an unread paid line when it expires and drops the oldest ordinary line past 50', async () => {
@@ -168,5 +282,60 @@ test('reading policy returns an unread paid line when it expires and drops the o
   await time.advance(5000)
   assert.deepEqual(returned, ['a', 'expire'])
   policy.reset()
-  assert.deepEqual(returned.sort(), ['a', 'b', 'c', 'expire'])
+  assert.deepEqual(returned.sort(), ['a', 'b', 'c', 'expire', 'hold'])
+})
+
+test('reading policy returns the SC still being answered when the live ends', async () => {
+  const returned = []
+  const settled = []
+  const time = fakeTime()
+  const policy = createDialoguePolicy('reading', {
+    now: time.now,
+    schedule: time.schedule,
+    cancel: time.cancel,
+    deliver: async () => {},
+    onReturn: (line, reason) => returned.push([line.id, reason]),
+    onSettled: (line) => settled.push(line.id),
+  })
+  await policy.offer({ id: 'red-1', text: '红', nickname: '甲', tier: 'red', seconds: 30, sentAt: 0 })
+  policy.spoken({ start: 0, end: 2 })
+  await time.advance(1000)
+  assert.deepEqual(settled, [])
+  policy.reset()
+  assert.deepEqual(returned, [['red-1', 'ended']])
+  assert.deepEqual(settled, [])
+})
+
+test('reading policy settles an SC only after the full reply finishes', async () => {
+  const settled = []
+  const time = fakeTime()
+  const policy = createDialoguePolicy('reading', {
+    now: time.now,
+    schedule: time.schedule,
+    cancel: time.cancel,
+    deliver: async () => {},
+    onSettled: (line) => settled.push(line.id),
+  })
+  await policy.offer({ id: 'blue-1', text: '蓝', nickname: '甲', tier: 'blue', seconds: 30, sentAt: 0 })
+  policy.spoken({ start: 0, end: 2 })
+  await time.advance(3999)
+  assert.deepEqual(settled, [])
+  await time.advance(1)
+  assert.deepEqual(settled, ['blue-1'])
+})
+
+test('reading policy marks an expired waiting SC as a timeout return', async () => {
+  const returned = []
+  const time = fakeTime()
+  const policy = createDialoguePolicy('reading', {
+    now: time.now,
+    schedule: time.schedule,
+    cancel: time.cancel,
+    deliver: async () => {},
+    onReturn: (line, reason) => returned.push([line.id, reason]),
+  })
+  await policy.offer({ id: 'hold', text: '占着', nickname: '甲', tier: 'blue', seconds: 100, sentAt: 0 })
+  await policy.offer({ id: 'expire', text: '会过期', nickname: '乙', tier: 'green', seconds: 5, sentAt: 0 })
+  await time.advance(5000)
+  assert.deepEqual(returned, [['expire', 'timeout']])
 })

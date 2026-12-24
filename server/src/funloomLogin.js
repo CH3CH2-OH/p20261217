@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { createFunloomServerClient } from '@funloom/sdk/server'
 import { FunloomApiError } from '@funloom/sdk/errors'
 import { readJson, writeJsonAtomic } from './atomicJson.js'
+import { kkAmount } from './kkAmount.js'
 
 function failureText(error) {
   const code = error && error.code
@@ -26,7 +27,7 @@ function safeAvatar(raw, apiBaseUrl) {
   }
 }
 
-export function createFunloomLogin(store, { createClient = createFunloomServerClient, viewersFile = '', onReplaced = () => {}, avatarStore = null } = {}) {
+export function createFunloomLogin(store, { createClient = createFunloomServerClient, viewersFile = '', onReplaced = () => {}, onLogin = () => {}, avatarStore = null } = {}) {
   const viewers = new Map(Object.entries(viewersFile ? readJson(viewersFile, {}) : {}))
   function persist() {
     if (viewersFile) writeJsonAtomic(viewersFile, Object.fromEntries(viewers))
@@ -114,15 +115,30 @@ export function createFunloomLogin(store, { createClient = createFunloomServerCl
           avatarUrl = ''
         }
       }
+      let loginBalance = null
+      try {
+        const wallet = await client.wallet.getBalance({ funloomUserId: id })
+        loginBalance = kkAmount(wallet?.balance)
+      } catch {
+        loginBalance = null
+      }
       const chatToken = randomBytes(18).toString('hex')
       forgetUser(id)
       remember(chatToken, { id, nickname, avatarUrl })
+      onLogin({ id, nickname, avatarUrl, loginBalance })
       onReplaced(id)
       return { id, nickname, avatarUrl, chatToken }
     },
     localizeSavedAvatars,
     viewer(chatToken) {
       return viewers.get(String(chatToken || '')) || null
+    },
+    listPlayers() {
+      const seen = new Map()
+      for (const profile of viewers.values()) {
+        if (profile?.id) seen.set(profile.id, profile)
+      }
+      return [...seen.values()]
     },
     playerByNickname(nickname) {
       const name = String(nickname || '').trim()
