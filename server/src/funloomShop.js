@@ -227,6 +227,16 @@ export function createFunloomShop(store, login, { createClient = createFunloomSe
     async refresh() {
       return { items: mergeCatalog(await loadPlatform(), savedItems()) }
     },
+    dropPendingHolds() {
+      for (const [idempotencyKey, held] of holds) {
+        noteSpend({ id: held.playerId, nickname: '' }, held, 'failed', { key: idempotencyKey })
+      }
+      holds.clear()
+      persistHolds()
+      platformCache = null
+      balances.clear()
+      balanceReads.clear()
+    },
     async save(input) {
       const platform = await platformOrCache()
       const choices = normalizeChoices(input?.items, platform, savedItems())

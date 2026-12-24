@@ -11,17 +11,32 @@ import { createApp, listen } from '../src/http.js'
 import { attachHub } from '../src/hub.js'
 import { adminLogin, adminUsersFor } from './adminAuth.js'
 
-function fixture(client, extra = {}) {
-  const root = extra.root || fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
-  const store = extra.store || createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
-  if (!extra.store) {
-    store.saveFunloom({
+function funloomPayload(overrides = {}) {
+  return {
+    active: 'official',
+    official: {
       appId: 'app-1',
       appSecret: 'fls_secretvalue',
       apiBaseUrl: 'http://neo.kurangames.cn',
       frontendBaseUrl: 'http://neo.kurangames.cn/funloom',
       hostOrigin: '',
-    })
+    },
+    test: {
+      appId: '',
+      appSecret: '',
+      apiBaseUrl: '',
+      frontendBaseUrl: '',
+      hostOrigin: '',
+    },
+    ...overrides,
+  }
+}
+
+function fixture(client, extra = {}) {
+  const root = extra.root || fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = extra.store || createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  if (!extra.store) {
+    store.saveFunloom(funloomPayload())
   }
   const events = extra.events || []
   const contributions = extra.contributions || []
@@ -83,9 +98,7 @@ test('save shelves a known item and public list hides the rest', async () => {
 test('failed platform read does not change the product file', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
-  store.saveFunloom({
-    appId: 'app-1', appSecret: 'fls_secretvalue', apiBaseUrl: 'http://neo.kurangames.cn', frontendBaseUrl: 'http://neo.kurangames.cn/funloom', hostOrigin: '',
-  })
+  store.saveFunloom(funloomPayload())
   const file = path.join(root, 'data', 'products.json')
   const shop = createFunloomShop(store, { viewer() { return null } }, {
     productsFile: file,
@@ -243,9 +256,7 @@ test('wallet returns the Funloom balance for the logged-in viewer', async () => 
 test('gift route broadcasts to watchers and wallet uses the chat token header', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
-  store.saveFunloom({
-    appId: 'app-1', appSecret: 'fls_secretvalue', apiBaseUrl: 'http://neo.kurangames.cn', frontendBaseUrl: 'http://neo.kurangames.cn/funloom', hostOrigin: '',
-  })
+  store.saveFunloom(funloomPayload())
   const login = { viewer(token) { return token === 'token-1' ? { id: 'user-1', nickname: '小明', avatarUrl: '' } : null } }
   let broadcast = () => {}
   const shop = createFunloomShop(store, login, {
@@ -521,4 +532,23 @@ test('startup recovery charges leftover ordinary holds', async () => {
   }), { root: first.root, store: first.store })
   await next.shop.recoverHolds()
   assert.equal(charged, 1)
+})
+
+test('dropping pending holds does not charge Funloom', async () => {
+  const asked = []
+  const { shop } = fixture({
+    app: { async getConfig() { return { items: [{ itemId: 'rose', name: '玫瑰', exchangePrice: 10 }] } } },
+    items: {
+      async exchange(request) {
+        asked.push(request)
+        return { balance: 90, itemName: '玫瑰' }
+      },
+    },
+    wallet: { async getBalance() { return { balance: 100, currency: 'diamonds' } } },
+  })
+  await shop.save({ items: [{ itemId: 'rose', emoji: '🌹', enabled: true }] })
+  await shop.quoteDanmaku('token-1', { itemId: 'rose', idempotencyKey: 'hold-key-1' })
+  shop.dropPendingHolds()
+  await shop.recoverHolds()
+  assert.deepEqual(asked, [])
 })

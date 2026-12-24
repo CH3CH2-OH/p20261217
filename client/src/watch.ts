@@ -25,6 +25,7 @@ const roomBack = document.querySelector<HTMLButtonElement>('#room-back')!
 const loginDialogError = document.querySelector<HTMLElement>('#login-dialog-error')!
 const loginGo = document.querySelector<HTMLButtonElement>('#login-go')!
 const kickDialog = document.querySelector<HTMLElement>('#kick-dialog')!
+const kickTitle = document.querySelector<HTMLElement>('#kick-title')!
 const kickOk = document.querySelector<HTMLButtonElement>('#kick-ok')!
 const composer = document.querySelector<HTMLElement>('.composer')!
 const studio = document.querySelector<HTMLElement>('#studio')!
@@ -1641,7 +1642,7 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
     if (typeof event.balance === 'number') showBalance(event.balance, event.currency)
   }
   if (event.type === 'session.replaced') {
-    openKickDialog()
+    openKickDialog(event.message || '再其他端登陆了')
     return
   }
   if (event.type === 'error') {
@@ -1833,8 +1834,9 @@ function signedIn() {
   return Boolean(player?.chatToken)
 }
 
-function openKickDialog() {
+function openKickDialog(message = '再其他端登陆了') {
   closeLoginDialog()
+  kickTitle.textContent = message
   kickDialog.hidden = false
 }
 

@@ -352,12 +352,25 @@
       </form>
       <form id="funloom">
         <h2>Funloom 登录</h2>
-        <label>应用 ID <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">Funloom 应用编号，保存后观众登录会用到。</span></span> <input name="appId" required /></label>
-        <p class="mask" id="secret-mask"></p>
-        <label>应用密钥 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">Funloom 的 appSecret。已保存时留空表示不修改。观众页和公开接口都不会看到它。</span></span> <input name="appSecret" type="password" autocomplete="off" placeholder="已保存时留空表示不修改" /></label>
-        <label>API 地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">Funloom 接口根地址，以 http:// 或 https:// 开头。</span></span> <input name="apiBaseUrl" required /></label>
-        <label>前端地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">观众点登录后跳转的 Funloom 页面地址，以 http:// 或 https:// 开头。</span></span> <input name="frontendBaseUrl" required /></label>
-        <label>宿主源站 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">可选。只填协议和域名，例如 https://example.com，不要带路径。</span></span> <input name="hostOrigin" placeholder="可留空" /></label>
+        <fieldset>
+          <legend>当前使用</legend>
+          <label>正式 <input name="funloomActive" type="radio" value="official" /></label>
+          <label>测试 <input name="funloomActive" type="radio" value="test" /></label>
+        </fieldset>
+        <h3>正式配置</h3>
+        <label>应用 ID <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">Funloom 应用编号，保存后观众登录会用到。</span></span> <input name="officialAppId" /></label>
+        <p class="mask" id="official-secret-mask"></p>
+        <label>应用密钥 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">Funloom 的 appSecret。已保存时留空表示不修改。观众页和公开接口都不会看到它。</span></span> <input name="officialAppSecret" type="password" autocomplete="off" placeholder="已保存时留空表示不修改" /></label>
+        <label>API 地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">Funloom 接口根地址，以 http:// 或 https:// 开头。</span></span> <input name="officialApiBaseUrl" /></label>
+        <label>前端地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">观众点登录后跳转的 Funloom 页面地址，以 http:// 或 https:// 开头。</span></span> <input name="officialFrontendBaseUrl" /></label>
+        <label>宿主源站 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">可选。只填协议和域名，例如 https://example.com，不要带路径。</span></span> <input name="officialHostOrigin" placeholder="可留空" /></label>
+        <h3>测试配置</h3>
+        <label>应用 ID <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">测试用的 Funloom 应用编号。只有当前使用选测试时，观众登录才会用到。</span></span> <input name="testAppId" /></label>
+        <p class="mask" id="test-secret-mask"></p>
+        <label>应用密钥 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">测试应用的 appSecret。已保存时留空表示不修改。观众页和公开接口都不会看到它。</span></span> <input name="testAppSecret" type="password" autocomplete="off" placeholder="已保存时留空表示不修改" /></label>
+        <label>API 地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">测试 Funloom 接口根地址，以 http:// 或 https:// 开头。</span></span> <input name="testApiBaseUrl" /></label>
+        <label>前端地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">测试环境下观众点登录后跳转的 Funloom 页面地址，以 http:// 或 https:// 开头。</span></span> <input name="testFrontendBaseUrl" /></label>
+        <label>宿主源站 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">可选。只填协议和域名，例如 https://example.com，不要带路径。</span></span> <input name="testHostOrigin" placeholder="可留空" /></label>
         <button type="submit">保存登录参数</button>
       </form>
       <form id="guhwoo">

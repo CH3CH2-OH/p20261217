@@ -136,6 +136,7 @@ await closeQueuedSessions({ store, kind: 'roleTest', apiKey: account.testApiKey 
 liveStatus.clear()
 const allowedOrigins = (process.env.LIVE_ALLOWED_ORIGINS || 'http://localhost:5173').split(',').map((item) => item.trim()).filter(Boolean)
 let kickAccount = () => {}
+let kickViewers = () => {}
 const avatars = createAvatarStore({ dir: avatarsDir })
 const funloomLogin = createFunloomLogin(store, {
   viewersFile: path.join(root, 'data', 'viewers.json'),
@@ -256,6 +257,7 @@ const server = createApp({
     closeSession: (apiKey, sessionId) => gateway.closeSession(apiKey, sessionId),
   }),
   liveStatus,
+  kickViewers: (message) => kickViewers(message),
 })
 const moderator = createTencentModeratorFromStore(store)
 const hub = attachHub(server, {
@@ -272,6 +274,7 @@ const hub = attachHub(server, {
   onSpend: (entry) => viewerActivity.recordSpend(entry),
 })
 kickAccount = hub.kickAccount
+kickViewers = hub.kickAll
 billing.read = (line) => hub.readDanmaku(line)
 billing.ret = (line, reason) => hub.returnDanmaku(line, reason)
 publishAudience = hub.publishAudience

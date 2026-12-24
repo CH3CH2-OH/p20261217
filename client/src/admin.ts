@@ -853,7 +853,8 @@ saveProducts.addEventListener('click', async () => {
     showError(reason instanceof Error ? reason : new Error('弹幕暂时无法加载'))
   }
 })
-const secretMask = document.querySelector<HTMLElement>('#secret-mask')!
+const officialSecretMask = document.querySelector<HTMLElement>('#official-secret-mask')!
+const testSecretMask = document.querySelector<HTMLElement>('#test-secret-mask')!
 const officialKeyMask = document.querySelector<HTMLElement>('#official-key-mask')!
 const testKeyMask = document.querySelector<HTMLElement>('#test-key-mask')!
 const rtmpUrl = document.querySelector<HTMLElement>('#rtmp-url')!
@@ -1206,14 +1207,7 @@ async function load() {
   ;(basicForm.elements.namedItem('testApiKey') as HTMLInputElement).value = ''
   showAccountKeys(keys)
   showTms(tms)
-  fill(funloomForm, {
-    appId: funloom.appId || '',
-    apiBaseUrl: funloom.apiBaseUrl || '',
-    frontendBaseUrl: funloom.frontendBaseUrl || '',
-    hostOrigin: funloom.hostOrigin || '',
-  })
-  ;(funloomForm.appSecret as HTMLInputElement).value = ''
-  secretMask.textContent = funloom.appSecretMask ? `已保存应用密钥 ${funloom.appSecretMask}` : '尚未保存应用密钥'
+  showFunloom(funloom)
   fill(guhwooForm, {
     ingestHost: guhwoo.ingestHost || '',
     ingestPort: guhwoo.ingestPort ? String(guhwoo.ingestPort) : '1935',
@@ -1272,20 +1266,55 @@ basicForm.addEventListener('submit', async (event) => {
   }
 })
 
+function showFunloom(funloom: {
+  active?: string
+  official?: { appId?: string, apiBaseUrl?: string, frontendBaseUrl?: string, hostOrigin?: string, appSecretMask?: string | null }
+  test?: { appId?: string, apiBaseUrl?: string, frontendBaseUrl?: string, hostOrigin?: string, appSecretMask?: string | null }
+}) {
+  const official = funloom.official || {}
+  const test = funloom.test || {}
+  fill(funloomForm, {
+    officialAppId: official.appId || '',
+    officialApiBaseUrl: official.apiBaseUrl || '',
+    officialFrontendBaseUrl: official.frontendBaseUrl || '',
+    officialHostOrigin: official.hostOrigin || '',
+    testAppId: test.appId || '',
+    testApiBaseUrl: test.apiBaseUrl || '',
+    testFrontendBaseUrl: test.frontendBaseUrl || '',
+    testHostOrigin: test.hostOrigin || '',
+  })
+  const active = funloom.active === 'test' ? 'test' : 'official'
+  for (const input of funloomForm.querySelectorAll<HTMLInputElement>('input[name="funloomActive"]')) {
+    input.checked = input.value === active
+  }
+  ;(funloomForm.elements.namedItem('officialAppSecret') as HTMLInputElement).value = ''
+  ;(funloomForm.elements.namedItem('testAppSecret') as HTMLInputElement).value = ''
+  officialSecretMask.textContent = official.appSecretMask ? `已保存应用密钥 ${official.appSecretMask}` : '尚未保存应用密钥'
+  testSecretMask.textContent = test.appSecretMask ? `已保存应用密钥 ${test.appSecretMask}` : '尚未保存应用密钥'
+}
+
+function funloomProfile(data: FormData, prefix: 'official' | 'test') {
+  return {
+    appId: String(data.get(prefix + 'AppId') || ''),
+    appSecret: String(data.get(prefix + 'AppSecret') || ''),
+    apiBaseUrl: String(data.get(prefix + 'ApiBaseUrl') || ''),
+    frontendBaseUrl: String(data.get(prefix + 'FrontendBaseUrl') || ''),
+    hostOrigin: String(data.get(prefix + 'HostOrigin') || ''),
+  }
+}
+
 funloomForm.addEventListener('submit', async (event) => {
   event.preventDefault()
   const data = new FormData(funloomForm)
   try {
     const saved = await client().saveFunloom({
-      appId: String(data.get('appId') || ''),
-      appSecret: String(data.get('appSecret') || ''),
-      apiBaseUrl: String(data.get('apiBaseUrl') || ''),
-      frontendBaseUrl: String(data.get('frontendBaseUrl') || ''),
-      hostOrigin: String(data.get('hostOrigin') || ''),
+      active: String(data.get('funloomActive') || 'official'),
+      official: funloomProfile(data, 'official'),
+      test: funloomProfile(data, 'test'),
     })
-    ;(funloomForm.appSecret as HTMLInputElement).value = ''
-    secretMask.textContent = saved.appSecretMask ? `已保存应用密钥 ${saved.appSecretMask}` : '尚未保存应用密钥'
-    showNote('登录参数已保存')
+    showFunloom(saved)
+    if (saved.refreshError) showError(new Error(saved.refreshError))
+    else showNote(saved.switched ? '已切换 Funloom 配置，观众需要重新登录' : '登录参数已保存')
   } catch (reason) {
     showError(reason)
   }

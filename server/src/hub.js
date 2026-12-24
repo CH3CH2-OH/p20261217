@@ -175,6 +175,18 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
     }
     if (changed) publishAudience()
   }
+  function kickAll(message) {
+    const text = String(message || '再其他端登陆了')
+    let changed = false
+    for (const socket of sockets) {
+      if (!socket.player) continue
+      send(socket, { type: 'session.replaced', message: text })
+      socket.player = null
+      socket.chatToken = ''
+      changed = true
+    }
+    if (changed) publishAudience()
+  }
   room.subscribe((event) => {
     if (event.type === 'chat') rememberDanmaku(event)
     if (event.type === 'live.state' && event.status === 'starting') danmaku.length = 0
@@ -419,6 +431,7 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
   return {
     publishAudience,
     kickAccount,
+    kickAll,
     broadcast,
     addContribution,
     readDanmaku,

@@ -130,6 +130,10 @@ export function createFunloomLogin(store, { createClient = createFunloomServerCl
       return { id, nickname, avatarUrl, chatToken }
     },
     localizeSavedAvatars,
+    clearViewers() {
+      viewers.clear()
+      persist()
+    },
     viewer(chatToken) {
       return viewers.get(String(chatToken || '')) || null
     },

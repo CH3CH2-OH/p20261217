@@ -204,7 +204,7 @@ function presentSchedule(store, scheduler) {
   }
 }
 
-export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null, viewerActivity = null, recordBurn = recordBurnEnabled(), avatarDir = '', burnQueue = null, burnEnv = null }) {
+export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null, viewerActivity = null, recordBurn = recordBurnEnabled(), avatarDir = '', burnQueue = null, burnEnv = null, kickViewers = () => {} }) {
   const sessions = adminUsers ? createAdminSessions({ users: adminUsers }) : null
   function currentAdmin(req) {
     return sessions?.userFor(bearer(req)) || ''
@@ -531,7 +531,18 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
       }
       if (req.method === 'GET' && url.pathname === '/api/admin/funloom') return send(res, 200, store.adminFunloom())
       if (req.method === 'PUT' && url.pathname === '/api/admin/funloom') {
-        return send(res, 200, store.saveFunloom(await readBody(req)))
+        const saved = store.saveFunloom(await readBody(req))
+        if (saved.switched) {
+          funloomLogin?.clearViewers?.()
+          kickViewers('登录配置已切换，请重新登录')
+          shop?.dropPendingHolds?.()
+          try {
+            if (shop?.refresh) await shop.refresh()
+          } catch {
+            return send(res, 200, { ...saved, refreshError: '道具刷新失败' })
+          }
+        }
+        return send(res, 200, saved)
       }
       function burnOpen() {
         return recordBurn !== false && recordBurnAllowed({ schedule: store.loadSchedule() })

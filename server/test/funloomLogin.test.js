@@ -8,16 +8,31 @@ import { createFunloomLogin } from '../src/funloomLogin.js'
 import { createApp, listen } from '../src/http.js'
 import { FunloomApiError } from '@funloom/sdk/errors'
 
+function funloomPayload(overrides = {}) {
+  return {
+    active: 'official',
+    official: {
+      appId: 'app-1',
+      appSecret: 'fls_secretvalue',
+      apiBaseUrl: 'http://neo.kurangames.cn',
+      frontendBaseUrl: 'http://neo.kurangames.cn/funloom',
+      hostOrigin: '',
+    },
+    test: {
+      appId: '',
+      appSecret: '',
+      apiBaseUrl: '',
+      frontendBaseUrl: '',
+      hostOrigin: '',
+    },
+    ...overrides,
+  }
+}
+
 function savedStore() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
-  store.saveFunloom({
-    appId: 'app-1',
-    appSecret: 'fls_secretvalue',
-    apiBaseUrl: 'http://neo.kurangames.cn',
-    frontendBaseUrl: 'http://neo.kurangames.cn/funloom',
-    hostOrigin: '',
-  })
+  store.saveFunloom(funloomPayload())
   return store
 }
 
@@ -257,5 +272,27 @@ test('saved remote avatars are localized before they are shown again', async () 
   })
   await login.localizeSavedAvatars()
   assert.match(login.viewer('token-1').avatarUrl, /^\/media\/avatars\/[a-f0-9]{64}\.png$/)
+})
+
+test('clearing viewers invalidates existing chat tokens', async () => {
+  const login = createFunloomLogin(savedStore(), {
+    createClient() {
+      return {
+        auth: {
+          async exchangeCode() {
+            return { link: { funloomUserId: 'user-1' }, profileAccessToken: 'profile-token' }
+          },
+          async getUserProfile() {
+            return { nickname: '小明', avatarUrl: '' }
+          },
+        },
+        wallet: { async getBalance() { return { balance: 10 } } },
+      }
+    },
+  })
+  const session = await login.exchange({ code: 'code-1' })
+  assert.equal(login.viewer(session.chatToken).id, 'user-1')
+  login.clearViewers()
+  assert.equal(login.viewer(session.chatToken), null)
 })
 

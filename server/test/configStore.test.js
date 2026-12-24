@@ -10,20 +10,37 @@ test('maskApiKey keeps the last four characters', () => {
   assert.equal(maskApiKey('gw_live_abcd'), '••••abcd')
 })
 
+function funloomPayload(overrides = {}) {
+  return {
+    active: 'official',
+    official: {
+      appId: 'app-1',
+      appSecret: 'fls_secretvalue',
+      apiBaseUrl: 'http://neo.kurangames.cn',
+      frontendBaseUrl: 'http://neo.kurangames.cn/funloom',
+      hostOrigin: '',
+    },
+    test: {
+      appId: '',
+      appSecret: '',
+      apiBaseUrl: '',
+      frontendBaseUrl: '',
+      hostOrigin: '',
+    },
+    ...overrides,
+  }
+}
+
 test('funloom save writes both files and public view hides base urls', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
   assert.deepEqual(store.publicFunloom(), { configured: false, appId: null, hostOrigin: null })
-  const saved = store.saveFunloom({
-    appId: 'app-1',
-    appSecret: 'fls_secretvalue',
-    apiBaseUrl: 'http://neo.kurangames.cn',
-    frontendBaseUrl: 'http://neo.kurangames.cn/funloom',
-    hostOrigin: '',
-  })
+  const saved = store.saveFunloom(funloomPayload())
   assert.equal(saved.configured, true)
-  assert.equal(saved.appSecretMask, '••••alue')
-  assert.equal('appSecret' in saved, false)
+  assert.equal(saved.active, 'official')
+  assert.equal(saved.official.appSecretMask, '••••alue')
+  assert.equal(saved.test.appSecretMask, null)
+  assert.equal('appSecret' in saved.official, false)
   assert.deepEqual(store.publicFunloom(), { configured: true, appId: 'app-1', hostOrigin: '' })
   assert.equal(JSON.stringify(store.publicFunloom()).includes('fls_secretvalue'), false)
   const cli = JSON.parse(fs.readFileSync(path.join(root, 'funloom.config.json'), 'utf8'))
@@ -33,24 +50,96 @@ test('funloom save writes both files and public view hides base urls', () => {
     frontendBaseUrl: 'http://neo.kurangames.cn/funloom',
   })
   const stored = JSON.parse(fs.readFileSync(path.join(root, 'data', 'funloom.json'), 'utf8'))
-  assert.equal(stored.appSecret, 'fls_secretvalue')
-  store.saveFunloom({
-    appId: 'app-1',
-    appSecret: '',
-    apiBaseUrl: 'http://neo.kurangames.cn',
-    frontendBaseUrl: 'http://neo.kurangames.cn/funloom',
-    hostOrigin: '',
-  })
+  assert.equal(stored.active, 'official')
+  assert.equal(stored.official.appSecret, 'fls_secretvalue')
+  store.saveFunloom(funloomPayload({ official: { ...funloomPayload().official, appSecret: '' } }))
   const kept = JSON.parse(fs.readFileSync(path.join(root, 'data', 'funloom.json'), 'utf8'))
-  assert.equal(kept.appSecret, 'fls_secretvalue')
+  assert.equal(kept.official.appSecret, 'fls_secretvalue')
 })
 
 test('funloom validation names the bad field', () => {
   const store = createConfigStore({ dataDir: os.tmpdir(), projectRoot: os.tmpdir() })
-  assert.throws(() => store.saveFunloom({ appId: '', appSecret: 's', apiBaseUrl: 'http://a', frontendBaseUrl: 'http://b', hostOrigin: '' }), /appId/)
-  assert.throws(() => store.saveFunloom({ appId: 'a', appSecret: '', apiBaseUrl: 'http://a', frontendBaseUrl: 'http://b', hostOrigin: '' }), /appSecret/)
-  assert.throws(() => store.saveFunloom({ appId: 'a', appSecret: 's', apiBaseUrl: 'ftp://a', frontendBaseUrl: 'http://b', hostOrigin: '' }), /apiBaseUrl/)
-  assert.throws(() => store.saveFunloom({ appId: 'a', appSecret: 's', apiBaseUrl: 'http://a', frontendBaseUrl: 'http://b', hostOrigin: 'http://h/path' }), /hostOrigin/)
+  assert.throws(() => store.saveFunloom(funloomPayload({ official: { appId: '', appSecret: 's', apiBaseUrl: 'http://a', frontendBaseUrl: 'http://b', hostOrigin: '' } })), /正式\.appId/)
+  assert.throws(() => store.saveFunloom(funloomPayload({ official: { appId: 'a', appSecret: '', apiBaseUrl: 'http://a', frontendBaseUrl: 'http://b', hostOrigin: '' } })), /正式\.appSecret/)
+  assert.throws(() => store.saveFunloom(funloomPayload({ official: { appId: 'a', appSecret: 's', apiBaseUrl: 'ftp://a', frontendBaseUrl: 'http://b', hostOrigin: '' } })), /正式\.apiBaseUrl/)
+  assert.throws(() => store.saveFunloom(funloomPayload({ official: { appId: 'a', appSecret: 's', apiBaseUrl: 'http://a', frontendBaseUrl: 'http://b', hostOrigin: 'http://h/path' } })), /正式\.hostOrigin/)
+})
+
+test('legacy funloom file loads as official and stays active', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  fs.mkdirSync(path.join(root, 'data'))
+  fs.writeFileSync(path.join(root, 'data', 'funloom.json'), JSON.stringify({
+    appId: 'app-legacy',
+    appSecret: 'fls_legacysecret',
+    apiBaseUrl: 'http://neo.kurangames.cn',
+    frontendBaseUrl: 'http://neo.kurangames.cn/funloom',
+    hostOrigin: '',
+  }))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  assert.equal(store.loadFunloom().appId, 'app-legacy')
+  assert.equal(store.adminFunloom().active, 'official')
+  assert.equal(store.adminFunloom().test.appId, '')
+  assert.equal(store.publicFunloom().appId, 'app-legacy')
+})
+
+test('funloom can save a complete test profile without switching', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveFunloom(funloomPayload())
+  const saved = store.saveFunloom(funloomPayload({
+    test: {
+      appId: 'app-test',
+      appSecret: 'fls_testsecret',
+      apiBaseUrl: 'http://test.example',
+      frontendBaseUrl: 'http://test.example/funloom',
+      hostOrigin: '',
+    },
+  }))
+  assert.equal(saved.switched, false)
+  assert.equal(saved.active, 'official')
+  assert.equal(store.loadFunloom().appId, 'app-1')
+  assert.equal(store.adminFunloom().test.appId, 'app-test')
+  assert.equal(store.adminFunloom().test.appSecretMask, '••••cret')
+})
+
+test('funloom refuses to switch to an incomplete test profile', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveFunloom(funloomPayload())
+  assert.throws(() => store.saveFunloom(funloomPayload({ active: 'test' })), /请先填完整目标配置/)
+  assert.equal(store.adminFunloom().active, 'official')
+  assert.equal(store.loadFunloom().appId, 'app-1')
+})
+
+test('funloom switch uses the test profile and rewrites the cli file', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveFunloom(funloomPayload({
+    test: {
+      appId: 'app-test',
+      appSecret: 'fls_testsecret',
+      apiBaseUrl: 'http://test.example',
+      frontendBaseUrl: 'http://test.example/funloom',
+      hostOrigin: '',
+    },
+  }))
+  const saved = store.saveFunloom(funloomPayload({
+    active: 'test',
+    official: { ...funloomPayload().official, appSecret: '' },
+    test: {
+      appId: 'app-test',
+      appSecret: '',
+      apiBaseUrl: 'http://test.example',
+      frontendBaseUrl: 'http://test.example/funloom',
+      hostOrigin: '',
+    },
+  }))
+  assert.equal(saved.switched, true)
+  assert.equal(saved.active, 'test')
+  assert.equal(store.loadFunloom().appId, 'app-test')
+  assert.deepEqual(store.publicFunloom(), { configured: true, appId: 'app-test', hostOrigin: '' })
+  const cli = JSON.parse(fs.readFileSync(path.join(root, 'funloom.config.json'), 'utf8'))
+  assert.equal(cli.appId, 'app-test')
 })
 
 test('guhwoo save keeps the stream key and only updates ingest', () => {

@@ -268,8 +268,65 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
     idlePrompt: '', idleActions: [], voiceSource: 'platform', startImage: '', scenes: [], extraRtmpUrls: [],
   }
 
+  function readFunloomProfile(raw) {
+    const value = raw && typeof raw === 'object' ? raw : {}
+    return {
+      appId: text(value.appId),
+      apiBaseUrl: text(value.apiBaseUrl),
+      frontendBaseUrl: text(value.frontendBaseUrl),
+      hostOrigin: text(value.hostOrigin),
+      appSecret: text(value.appSecret),
+    }
+  }
+  function loadFunloomDoc() {
+    const saved = readJson(funloomFile, {})
+    if (saved && (saved.official || saved.test || saved.active)) {
+      return {
+        active: saved.active === 'test' ? 'test' : 'official',
+        official: readFunloomProfile(saved.official),
+        test: readFunloomProfile(saved.test),
+      }
+    }
+    return {
+      active: 'official',
+      official: readFunloomProfile(saved),
+      test: { ...emptyFunloom },
+    }
+  }
   function loadFunloom() {
-    return { ...emptyFunloom, ...readJson(funloomFile, {}) }
+    const doc = loadFunloomDoc()
+    return { ...doc[doc.active] }
+  }
+  function funloomBlank(value) {
+    return !value.appId && !value.appSecret && !value.apiBaseUrl && !value.frontendBaseUrl && !value.hostOrigin
+  }
+  function readFunloomInput(input, existing) {
+    return {
+      appId: text(input?.appId),
+      apiBaseUrl: text(input?.apiBaseUrl),
+      frontendBaseUrl: text(input?.frontendBaseUrl),
+      hostOrigin: text(input?.hostOrigin),
+      appSecret: text(input?.appSecret) || existing.appSecret,
+    }
+  }
+  function validateFunloomProfile(value, label) {
+    if (funloomBlank(value)) return value
+    if (!value.appId || codePoints(value.appId) > 128) throw new Error(`${label}.appId`)
+    if (!value.appSecret || codePoints(value.appSecret) > 512) throw new Error(`${label}.appSecret`)
+    if (!httpUrl(value.apiBaseUrl)) throw new Error(`${label}.apiBaseUrl`)
+    if (!httpUrl(value.frontendBaseUrl)) throw new Error(`${label}.frontendBaseUrl`)
+    if (value.hostOrigin && !originOnly(value.hostOrigin)) throw new Error(`${label}.hostOrigin`)
+    return value
+  }
+  function adminFunloomProfile(value) {
+    return {
+      configured: funloomReady(value),
+      appId: value.appId,
+      apiBaseUrl: value.apiBaseUrl,
+      frontendBaseUrl: value.frontendBaseUrl,
+      hostOrigin: value.hostOrigin,
+      appSecretMask: maskApiKey(value.appSecret),
+    }
   }
   function loadAccount() {
     return { ...emptyGuhwoo, ...readJson(guhwooFile, {}) }
@@ -597,37 +654,34 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
       return { configured: true, appId: value.appId, hostOrigin: value.hostOrigin }
     },
     adminFunloom() {
-      const value = loadFunloom()
+      const doc = loadFunloomDoc()
+      const current = doc[doc.active]
       return {
-        configured: funloomReady(value),
-        appId: value.appId,
-        apiBaseUrl: value.apiBaseUrl,
-        frontendBaseUrl: value.frontendBaseUrl,
-        hostOrigin: value.hostOrigin,
-        appSecretMask: maskApiKey(value.appSecret),
+        configured: funloomReady(current),
+        active: doc.active,
+        official: adminFunloomProfile(doc.official),
+        test: adminFunloomProfile(doc.test),
       }
     },
     saveFunloom(input) {
-      const existing = loadFunloom()
-      const value = {
-        appId: text(input?.appId),
-        apiBaseUrl: text(input?.apiBaseUrl),
-        frontendBaseUrl: text(input?.frontendBaseUrl),
-        hostOrigin: text(input?.hostOrigin),
-        appSecret: text(input?.appSecret) || existing.appSecret,
+      const existing = loadFunloomDoc()
+      const official = validateFunloomProfile(readFunloomInput(input?.official, existing.official), '正式')
+      const test = validateFunloomProfile(readFunloomInput(input?.test, existing.test), '测试')
+      const active = input?.active === 'test' ? 'test' : input?.active === 'official' ? 'official' : ''
+      if (!active) throw new Error('请选择当前使用正式还是测试')
+      const chosen = active === 'test' ? test : official
+      if (!funloomReady(chosen)) {
+        if (active !== existing.active) throw new Error('请先填完整目标配置')
+        throw new Error('当前使用的配置必须完整')
       }
-      if (!value.appId || codePoints(value.appId) > 128) throw new Error('appId')
-      if (!value.appSecret || codePoints(value.appSecret) > 512) throw new Error('appSecret')
-      if (!httpUrl(value.apiBaseUrl)) throw new Error('apiBaseUrl')
-      if (!httpUrl(value.frontendBaseUrl)) throw new Error('frontendBaseUrl')
-      if (value.hostOrigin && !originOnly(value.hostOrigin)) throw new Error('hostOrigin')
-      writeJsonAtomic(funloomFile, value)
+      const switched = active !== existing.active
+      writeJsonAtomic(funloomFile, { active, official, test })
       writeJsonAtomic(path.join(projectRoot, 'funloom.config.json'), {
-        appId: value.appId,
-        apiBaseUrl: value.apiBaseUrl,
-        frontendBaseUrl: value.frontendBaseUrl,
+        appId: chosen.appId,
+        apiBaseUrl: chosen.apiBaseUrl,
+        frontendBaseUrl: chosen.frontendBaseUrl,
       })
-      return this.adminFunloom()
+      return { ...this.adminFunloom(), switched }
     },
     publicGuhwoo() {
       const value = loadOfficialGuhwoo()

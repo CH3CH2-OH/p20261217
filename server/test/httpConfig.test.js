@@ -32,17 +32,28 @@ test('admin funloom routes stay closed until login', async () => {
     method: 'PUT',
     headers,
     body: JSON.stringify({
-      appId: 'app-1',
-      appSecret: 'fls_secretvalue',
-      apiBaseUrl: 'http://neo.kurangames.cn',
-      frontendBaseUrl: 'http://neo.kurangames.cn',
-      hostOrigin: '',
+      active: 'official',
+      official: {
+        appId: 'app-1',
+        appSecret: 'fls_secretvalue',
+        apiBaseUrl: 'http://neo.kurangames.cn',
+        frontendBaseUrl: 'http://neo.kurangames.cn',
+        hostOrigin: '',
+      },
+      test: {
+        appId: '',
+        appSecret: '',
+        apiBaseUrl: '',
+        frontendBaseUrl: '',
+        hostOrigin: '',
+      },
     }),
   })
   assert.equal(saved.status, 200)
   const adminBody = await saved.json()
-  assert.equal(adminBody.appSecretMask, '••••alue')
+  assert.equal(adminBody.official.appSecretMask, '••••alue')
   assert.equal('appSecret' in adminBody, false)
+  assert.equal('appSecret' in adminBody.official, false)
   const pub = await fetch(base + '/api/funloom')
   const pubBody = await pub.json()
   assert.deepEqual(pubBody, { configured: true, appId: 'app-1', hostOrigin: '' })
@@ -252,4 +263,165 @@ test('tms admin response never contains the full secret key', async () => {
   })
   assert.equal(missing.status, 400)
   assert.equal((await missing.json()).error, '请填写 SecretId')
+})
+
+test('switching funloom logs viewers out and refreshes products', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveFunloom({
+    active: 'official',
+    official: {
+      appId: 'app-1', appSecret: 'fls_secretvalue', apiBaseUrl: 'http://neo.kurangames.cn',
+      frontendBaseUrl: 'http://neo.kurangames.cn/funloom', hostOrigin: '',
+    },
+    test: {
+      appId: 'app-test', appSecret: 'fls_testsecret', apiBaseUrl: 'http://test.example',
+      frontendBaseUrl: 'http://test.example/funloom', hostOrigin: '',
+    },
+  })
+  const viewers = new Map([['token-1', { id: 'user-1', nickname: '小明', avatarUrl: '' }]])
+  const kicked = []
+  let refreshed = 0
+  let dropped = 0
+  const funloomLogin = {
+    viewer(token) { return viewers.get(token) || null },
+    clearViewers() { viewers.clear() },
+    config() { return { configured: true, appId: store.loadFunloom().appId } },
+  }
+  const shop = {
+    dropPendingHolds() { dropped += 1 },
+    async refresh() { refreshed += 1; return { items: [] } },
+  }
+  const base = await listen(createApp({
+    store,
+    adminToken: 'secret',
+    allowedOrigins: ['http://localhost:5173'],
+    room: { getState: () => ({ status: 'idle', sessionId: null, whepUrl: null, host: null }) },
+    voices: async () => [],
+    assetsDir: null,
+    adminUsers: adminUsersFor(root),
+    funloomLogin,
+    shop,
+    kickViewers: (message) => kicked.push(message),
+  }))
+  const { headers } = await adminLogin(base)
+  const saved = await fetch(base + '/api/admin/funloom', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({
+      active: 'test',
+      official: {
+        appId: 'app-1', appSecret: '', apiBaseUrl: 'http://neo.kurangames.cn',
+        frontendBaseUrl: 'http://neo.kurangames.cn/funloom', hostOrigin: '',
+      },
+      test: {
+        appId: 'app-test', appSecret: '', apiBaseUrl: 'http://test.example',
+        frontendBaseUrl: 'http://test.example/funloom', hostOrigin: '',
+      },
+    }),
+  })
+  const body = await saved.json()
+  assert.equal(saved.status, 200)
+  assert.equal(body.active, 'test')
+  assert.equal(body.switched, true)
+  assert.equal(viewers.size, 0)
+  assert.deepEqual(kicked, ['登录配置已切换，请重新登录'])
+  assert.equal(dropped, 1)
+  assert.equal(refreshed, 1)
+  const login = await fetch(base + '/api/funloom/login').then((response) => response.json())
+  assert.equal(login.appId, 'app-test')
+})
+
+test('saving funloom without switching keeps viewers and skips product refresh', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const viewers = new Map([['token-1', { id: 'user-1', nickname: '小明', avatarUrl: '' }]])
+  let refreshed = 0
+  const funloomLogin = {
+    viewer(token) { return viewers.get(token) || null },
+    clearViewers() { viewers.clear() },
+  }
+  const shop = {
+    dropPendingHolds() {},
+    async refresh() { refreshed += 1; return { items: [] } },
+  }
+  const base = await listen(createApp({
+    store,
+    adminToken: 'secret',
+    allowedOrigins: ['http://localhost:5173'],
+    room: { getState: () => ({ status: 'idle', sessionId: null, whepUrl: null, host: null }) },
+    voices: async () => [],
+    assetsDir: null,
+    adminUsers: adminUsersFor(root),
+    funloomLogin,
+    shop,
+    kickViewers: () => {},
+  }))
+  const { headers } = await adminLogin(base)
+  const payload = {
+    active: 'official',
+    official: {
+      appId: 'app-1', appSecret: 'fls_secretvalue', apiBaseUrl: 'http://neo.kurangames.cn',
+      frontendBaseUrl: 'http://neo.kurangames.cn/funloom', hostOrigin: '',
+    },
+    test: { appId: '', appSecret: '', apiBaseUrl: '', frontendBaseUrl: '', hostOrigin: '' },
+  }
+  assert.equal((await fetch(base + '/api/admin/funloom', { method: 'PUT', headers, body: JSON.stringify(payload) })).status, 200)
+  const again = await fetch(base + '/api/admin/funloom', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({ ...payload, official: { ...payload.official, appSecret: '', apiBaseUrl: 'http://neo.kurangames.cn/v2' } }),
+  })
+  assert.equal(again.status, 200)
+  assert.equal((await again.json()).switched, false)
+  assert.equal(viewers.size, 1)
+  assert.equal(refreshed, 0)
+})
+
+test('funloom switch still succeeds when product refresh fails', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveFunloom({
+    active: 'official',
+    official: {
+      appId: 'app-1', appSecret: 'fls_secretvalue', apiBaseUrl: 'http://neo.kurangames.cn',
+      frontendBaseUrl: 'http://neo.kurangames.cn/funloom', hostOrigin: '',
+    },
+    test: {
+      appId: 'app-test', appSecret: 'fls_testsecret', apiBaseUrl: 'http://test.example',
+      frontendBaseUrl: 'http://test.example/funloom', hostOrigin: '',
+    },
+  })
+  const base = await listen(createApp({
+    store,
+    adminToken: 'secret',
+    allowedOrigins: ['http://localhost:5173'],
+    room: { getState: () => ({ status: 'idle', sessionId: null, whepUrl: null, host: null }) },
+    voices: async () => [],
+    assetsDir: null,
+    adminUsers: adminUsersFor(root),
+    funloomLogin: { viewer() { return null }, clearViewers() {} },
+    shop: { dropPendingHolds() {}, async refresh() { throw new Error('Funloom 请求失败，请重试') } },
+    kickViewers: () => {},
+  }))
+  const { headers } = await adminLogin(base)
+  const saved = await fetch(base + '/api/admin/funloom', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({
+      active: 'test',
+      official: {
+        appId: 'app-1', appSecret: '', apiBaseUrl: 'http://neo.kurangames.cn',
+        frontendBaseUrl: 'http://neo.kurangames.cn/funloom', hostOrigin: '',
+      },
+      test: {
+        appId: 'app-test', appSecret: '', apiBaseUrl: 'http://test.example',
+        frontendBaseUrl: 'http://test.example/funloom', hostOrigin: '',
+      },
+    }),
+  })
+  const body = await saved.json()
+  assert.equal(saved.status, 200)
+  assert.equal(body.active, 'test')
+  assert.equal(body.refreshError, '道具刷新失败')
 })
