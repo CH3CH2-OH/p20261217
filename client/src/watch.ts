@@ -7,14 +7,12 @@ import { createChatKey } from './chatKey.js'
 import { reportedLine } from './reportCopy.js'
 import { muteNotice } from './muteCopy.js'
 import { closedReason } from './whep.js'
-import { openLiveSound, unlockLiveSound } from './liveSound.js'
+import { bindLiveMuteButton, closeLiveSound, liveSoundNeedsTap, openLiveSound, unlockLiveSound } from './liveSound.js'
 import { watchReturnUrl } from './watchReturn.js'
-import { createReplayArm } from './replayArm.js'
-
 type PlatformPlayback = { supported?: boolean, play: () => void, stop: () => void }
 let streamPlayer: Promise<{ playPlatformStream: (video: HTMLVideoElement, url: string, options?: Record<string, unknown>) => PlatformPlayback }> | null = null
 function loadStreamPlayer() {
-  streamPlayer ??= import('./flvPlayer.js')
+  streamPlayer ??= import('./livePlayer.js').then((mod) => ({ playPlatformStream: mod.playPlatformStream }))
   return streamPlayer
 }
 
@@ -35,6 +33,10 @@ const name = document.querySelector<HTMLElement>('#name')!
 const stage = document.querySelector<HTMLElement>('#stage')!
 const video = document.querySelector<HTMLVideoElement>('#video')!
 const liveLoading = document.querySelector<HTMLElement>('#live-loading')!
+const livePlay = document.querySelector<HTMLButtonElement>('#live-play')!
+const liveMute = document.querySelector<HTMLButtonElement>('#live-mute')!
+let livePlayback: PlatformPlayback | null = null
+let startedByTap = false
 const soundUnlock = unlockLiveSound(video, document)
 const lobby = document.querySelector<HTMLElement>('#lobby')!
 const nextStart = document.querySelector<HTMLElement>('#next-start')!
@@ -278,6 +280,7 @@ const tierDefaultToast = document.querySelector<HTMLElement>('#tier-default-toas
 let tierDefaultToastTimer = 0
 
 const playerKey = 'live.funloom.player'
+const guestKey = 'live.watch.guest'
 const stateKey = 'live.funloom.state'
 const externalKey = 'live.funloom.externalUserId'
 
@@ -1074,10 +1077,20 @@ function addScreen(event: { id?: string, nickname?: string, text: string, tier?:
   return item
 }
 
+function paintLiveMute() {
+  const muted = video.muted !== false
+  const icon = liveMute.querySelector('img')
+  liveMute.setAttribute('aria-pressed', muted ? 'true' : 'false')
+  liveMute.setAttribute('aria-label', muted ? '取消静音' : '静音')
+  if (icon) icon.src = muted ? '/mute-icon.png' : '/sound-icon.png'
+  liveMute.classList.toggle('is-muted', muted)
+}
+
 function openSound() {
   void openLiveSound(video).then((opened: boolean) => {
-    if (opened) soundUnlock.disarm()
+    if (opened && video.muted === false && video.paused === false) soundUnlock.disarm()
     else soundUnlock.arm()
+    paintLiveMute()
   })
 }
 
@@ -1086,6 +1099,10 @@ function keepLiveVideoInline(media: HTMLVideoElement) {
   media.controls = false
   media.autoplay = false
   media.removeAttribute('autoplay')
+  media.muted = true
+  media.defaultMuted = true
+  media.setAttribute('muted', '')
+  paintLiveMute()
   media.setAttribute('playsinline', '')
   media.setAttribute('webkit-playsinline', '')
   media.setAttribute('x5-playsinline', '')
@@ -1100,11 +1117,29 @@ function pictureReady() {
 
 function showLiveLoading() {
   if (pictureReady()) return
+  if (video.readyState >= 2) {
+    showLivePlay()
+    return
+  }
+  hideLivePlay()
   liveLoading.hidden = false
 }
 
 function hideLiveLoading() {
   liveLoading.hidden = true
+}
+
+function showLivePlay() {
+  if (pictureReady() || video.readyState < 2) {
+    hideLivePlay()
+    return
+  }
+  hideLiveLoading()
+  livePlay.hidden = false
+}
+
+function hideLivePlay() {
+  livePlay.hidden = true
 }
 
 function play(playbackUrl: string) {
@@ -1114,29 +1149,98 @@ function play(playbackUrl: string) {
   status.textContent = '正在等待画面'
   soundUnlock.disarm()
   keepLiveVideoInline(video)
+  livePlayback = null
+  startedByTap = false
   showLiveLoading()
+  let soundTried = false
+  const onTime = () => {
+    if (!active) return
+    if (pictureReady()) {
+      hideLiveLoading()
+      hideLivePlay()
+      if (live) status.textContent = ''
+      return
+    }
+    showLivePlay()
+  }
+  const onFrame = () => {
+    if (!active) return
+    if (video.paused) livePlayback?.play()
+    showLivePlay()
+  }
+  video.addEventListener('timeupdate', onTime)
+  video.addEventListener('loadeddata', onFrame)
+  video.addEventListener('canplay', onFrame)
+  video.addEventListener('pause', onFrame)
   void loadStreamPlayer().then(({ playPlatformStream }) => {
     if (!active || playingUrl !== playbackUrl) return
     const playback = playPlatformStream(video, playbackUrl, {
       onPlaying() {
         hideLiveLoading()
+        hideLivePlay()
         if (live) status.textContent = ''
+        if (soundTried) return
+        soundTried = true
+        if (liveSoundNeedsTap() && !startedByTap) {
+          keepLiveVideoInline(video)
+          soundUnlock.arm()
+          paintLiveMute()
+          return
+        }
         openSound()
       },
     })
+    livePlayback = playback
     if (!playback.supported) {
       hideLiveLoading()
+      hideLivePlay()
       status.textContent = '当前浏览器不能播放平台转发的直播流'
       return
     }
     const cancel = stopPlayback
     stopPlayback = () => {
       active = false
+      livePlayback = null
+      video.removeEventListener('timeupdate', onTime)
+      video.removeEventListener('loadeddata', onFrame)
+      video.removeEventListener('canplay', onFrame)
+      video.removeEventListener('pause', onFrame)
       playback.stop()
       cancel?.()
     }
   })
+  const cancel = stopPlayback
+  stopPlayback = () => {
+    active = false
+    livePlayback = null
+    video.removeEventListener('timeupdate', onTime)
+    video.removeEventListener('loadeddata', onFrame)
+    video.removeEventListener('canplay', onFrame)
+    video.removeEventListener('pause', onFrame)
+    cancel?.()
+  }
 }
+
+livePlay.addEventListener('click', () => {
+  startedByTap = true
+  if (video.paused) {
+    keepLiveVideoInline(video)
+    livePlayback?.play()
+    return
+  }
+  openSound()
+})
+video.addEventListener('volumechange', paintLiveMute)
+bindLiveMuteButton(liveMute, video, {
+  unlock: soundUnlock,
+  openSound: () => {
+    startedByTap = true
+    openSound()
+  },
+  closeSound: closeLiveSound,
+  paint: paintLiveMute,
+})
+paintLiveMute()
 
 function formatDuration(seconds = 0) {
   const value = Math.max(0, Math.floor(seconds))
@@ -1262,8 +1366,10 @@ function showLobby(body: { status?: string, aspectRatio?: string, hostName?: str
   lobby.hidden = !resting
   studio.hidden = resting
   document.body.classList.toggle('is-resting', resting)
-  if (resting) hideLiveLoading()
-  else showLiveLoading()
+  if (resting) {
+    hideLiveLoading()
+    hideLivePlay()
+  } else showLiveLoading()
   nextStart.textContent = formatNextLabel(body.nextStart)
   const items = body.records || []
   const latest = items[0]
@@ -1288,7 +1394,7 @@ function showLobby(body: { status?: string, aspectRatio?: string, hostName?: str
   replayList.replaceChildren()
   const clips = [
     ...(body.replayUrl ? [{ url: body.replayUrl, startedAt: '', title: '', seconds: 0, kind: 'file' }] : []),
-    ...((body.replays || []).map((item) => ({ url: item.url, startedAt: item.startedAt || '', title: item.title || '', seconds: item.seconds || 0, kind: item.kind || 'flv' }))),
+    ...((body.replays || []).map((item) => ({ url: item.url, startedAt: item.startedAt || '', title: item.title || '', seconds: item.seconds || 0, kind: item.kind || 'file' }))),
   ]
   replay.hidden = false
   replayEmpty.hidden = clips.length > 0
@@ -1362,25 +1468,9 @@ function showLobby(body: { status?: string, aspectRatio?: string, hostName?: str
       event.stopPropagation()
       startReplay()
     })
-    if (clip.kind === 'file') {
-      video.preload = 'metadata'
-      video.src = clip.url
-      playClip = () => { video.play().then(() => { if (activeReplayVideo !== video) video.pause() }).catch(() => {}) }
-    } else if (clip.kind === 'flv') {
-      const builtFor = replayListEpoch
-      const arm = createReplayArm({
-        loadPlayer: loadStreamPlayer,
-        isCurrent: () => builtFor === replayListEpoch,
-        startPlayback: ({ playPlatformStream }: { playPlatformStream: (video: HTMLVideoElement, url: string, options?: Record<string, unknown>) => PlatformPlayback }) => {
-          const playback = playPlatformStream(video, clip.url, { autoplay: false, isLive: false })
-          stopReplays.push(() => playback?.stop())
-          return playback
-        },
-      })
-      stopReplays.push(() => arm.stop())
-      void arm.arm()
-      playClip = () => { void arm.play() }
-    }
+    video.preload = 'metadata'
+    video.src = clip.url
+    playClip = () => { video.play().then(() => { if (activeReplayVideo !== video) video.pause() }).catch(() => {}) }
   }
 }
 
@@ -1462,9 +1552,10 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
     if (String(event.error || '').startsWith('禁止发言')) {
       void refreshMute().then(() => updateComposer())
     }
-    if (event.error === '请先完成登录' && player) {
+    if (event.error === '请先完成登录') {
       if (!kickDialog.hidden) return
-      location.replace('/dlm?funloom=1')
+      if (player) showGuest()
+      else openLoginDialog()
     } else {
       error.textContent = event.error || ''
     }
@@ -1476,7 +1567,9 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
     stopPlayback = null
     soundUnlock.disarm()
     video.muted = true
+    paintLiveMute()
     hideLiveLoading()
+    hideLivePlay()
     status.textContent = closedReason(event.reason)
     caption.hidden = true
     returnMine()
@@ -1502,9 +1595,10 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
       stopPlayback = null
       soundUnlock.disarm()
       video.muted = true
+      paintLiveMute()
       status.textContent = event.status === 'starting' ? '正在开播' : ''
       if (event.status === 'starting') showLiveLoading()
-      else hideLiveLoading()
+      else { hideLiveLoading(); hideLivePlay() }
     }
     refreshLobby()?.catch(() => {})
   }
@@ -1531,14 +1625,20 @@ function connect() {
   })
 }
 
+function watchingAsGuest() {
+  return sessionStorage.getItem(guestKey) === '1'
+}
+
 function showGuest() {
   sessionStorage.removeItem(playerKey)
   localStorage.removeItem(playerKey)
+  sessionStorage.setItem(guestKey, '1')
   player = null
   identity.hidden = true
   gate.hidden = false
   walletRow.hidden = true
   closeKickDialog()
+  closeLoginDialog()
   tierChosen = false
   selectedTierId = ''
   defaultDanmakuId = ''
@@ -1551,6 +1651,7 @@ function showPlayer(next: { id: string, nickname: string, avatarUrl: string, cha
   const raw = JSON.stringify(next)
   sessionStorage.setItem(playerKey, raw)
   localStorage.setItem(playerKey, raw)
+  sessionStorage.removeItem(guestKey)
   player = next
   gate.hidden = true
   closeLoginDialog()
@@ -1694,7 +1795,7 @@ loginGo.addEventListener('click', () => { void startLogin() })
 loginDialog.addEventListener('click', (event) => event.stopPropagation())
 kickOk.addEventListener('click', () => {
   closeKickDialog()
-  location.replace('/dlm?funloom=1')
+  showGuest()
 })
 kickDialog.addEventListener('click', (event) => event.stopPropagation())
 composer.addEventListener('click', (event) => {
@@ -1921,6 +2022,7 @@ tierGrid.addEventListener('change', (event) => {
 })
 document.querySelector('#tier-close')!.addEventListener('click', () => setTierOpen(false))
 changeTier.addEventListener('click', () => {
+  if (!requireLogin()) return
   void guardMuted().then((blocked) => {
     if (blocked) return
     setTierOpen(true)
@@ -2042,7 +2144,8 @@ const returning = await finishCallback().catch((reason) => {
 if (!returning) {
   const saved = storedPlayer()
   if (!saved) {
-    location.replace('/dlm?funloom=1')
+    if (watchingAsGuest()) showGuest()
+    else location.replace('/dlm?funloom=1')
   } else {
     try {
       const response = await fetch('/api/funloom/me', { headers: { 'x-chat-token': saved.chatToken } })
@@ -2063,7 +2166,7 @@ if (!returning) {
     }
   }
 }
-if (storedPlayer()) refreshLobby()?.catch(() => {})
-if (!socket && storedPlayer()) connect()
+if (storedPlayer() || watchingAsGuest()) refreshLobby()?.catch(() => {})
+if (!socket && (storedPlayer() || watchingAsGuest())) connect()
 updateComposer()
 await tiersReady

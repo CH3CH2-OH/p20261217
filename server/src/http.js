@@ -5,10 +5,30 @@ import { activeOverride, currentPlan, formatNextStart, isInsideSchedule, nextBro
 import { isAllowedOrigin } from './origins.js'
 import { recordBurnAllowed, recordBurnEnabled } from './recordBurn.js'
 import { collectRecordPack, replaceBurnedMp4 } from './recordPack.js'
-import { avatarFileForAdmin, describeRecordExport, overlayFileForAdmin } from './recordExport.js'
+import { avatarFileForAdmin, buildRecordExportZip, describeRecordExport, overlayFileForAdmin } from './recordExport.js'
+import { readZip } from './recordZip.js'
 import { overlayPathFor, readOverlayTimeline } from './liveOverlayLog.js'
+import { packFinishedFlvs } from './recordMp4.js'
 import { createAdminSessions } from './adminSessions.js'
 import { loginIp } from './adminLoginLogs.js'
+
+function proxyFlv(req, res, httpPort, streamName) {
+  const upstream = http.request({
+    hostname: '127.0.0.1',
+    port: httpPort,
+    path: `/live/${streamName}.flv`,
+    method: 'GET',
+  }, (up) => {
+    res.writeHead(up.statusCode || 502, { 'content-type': 'video/x-flv', 'cache-control': 'no-cache' })
+    up.pipe(res)
+  })
+  upstream.on('error', () => {
+    if (!res.headersSent) res.writeHead(502)
+    res.end()
+  })
+  req.on('close', () => upstream.destroy())
+  upstream.end()
+}
 
 function send(res, status, body) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
@@ -95,24 +115,6 @@ const contentTypes = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.webp': 'image/webp',
-}
-
-function proxyFlv(req, res, httpPort, streamName) {
-  const upstream = http.request({
-    hostname: '127.0.0.1',
-    port: httpPort,
-    path: `/live/${streamName}.flv`,
-    method: 'GET',
-  }, (up) => {
-    res.writeHead(up.statusCode || 502, { 'content-type': 'video/x-flv', 'cache-control': 'no-cache' })
-    up.pipe(res)
-  })
-  upstream.on('error', () => {
-    if (!res.headersSent) res.writeHead(502)
-    res.end()
-  })
-  req.on('close', () => upstream.destroy())
-  upstream.end()
 }
 
 function clock(store) {
@@ -542,15 +544,18 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
         }
         if (req.method === 'GET' && url.pathname === '/api/admin/burn') return send(res, 200, burnQueue.snapshot())
         if (req.method === 'POST' && url.pathname === '/api/admin/burn/start') {
-          burnQueue.start().catch(() => {})
+          const body = await readBody(req)
+          burnQueue.start(body.id).catch(() => {})
           return send(res, 200, burnQueue.snapshot())
         }
         if (req.method === 'POST' && url.pathname === '/api/admin/burn/pause') {
-          burnQueue.pause()
+          const body = await readBody(req)
+          burnQueue.pause(body.id)
           return send(res, 200, burnQueue.snapshot())
         }
         if (req.method === 'POST' && url.pathname === '/api/admin/burn/resume') {
-          burnQueue.resume()
+          const body = await readBody(req)
+          burnQueue.start(body.id).catch(() => {})
           return send(res, 200, burnQueue.snapshot())
         }
         if (req.method === 'POST' && url.pathname === '/api/admin/burn/import') {
@@ -579,11 +584,52 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
             fs.writeFileSync(overlayPathFor(full), bytes)
             return send(res, 200, { ok: true, id: matched.id })
           }
+          if (kind === 'zip') {
+            const packed = readZip(bytes)
+            const videos = packed.filter((file) => /\.(flv|mp4|webm|mov)$/i.test(file.name))
+            if (!videos.length) return send(res, 400, { error: '压缩包里没有视频' })
+            for (const file of packed.filter((item) => item.name.toLowerCase().endsWith('.overlay.json'))) {
+              const stem = path.basename(file.name).replace(/\.overlay\.json$/i, '')
+              if (!videos.some((video) => path.basename(video.name).replace(/\.[^.]+$/, '') === stem)) {
+                return send(res, 400, { error: `缺少 ${stem} 的视频`, missing: path.basename(file.name) })
+              }
+            }
+            let imported = ''
+            for (const video of videos) {
+              const filename = path.basename(video.name)
+              const ext = path.extname(filename).toLowerCase() || '.flv'
+              const stem = filename.replace(/\.[^.]+$/, '')
+              const listedNow = catalog.list()
+              const matchedVideo = listedNow.find((item) => path.basename(item.id).replace(/\.[^.]+$/, '') === stem)
+              const videoId = matchedVideo?.id || `live/import/${stem}${ext}`
+              catalog.importClip({ id: videoId, bytes: video.bytes })
+              imported = videoId
+            }
+            for (const file of packed) {
+              const filename = path.basename(file.name)
+              if (/\.(flv|mp4|webm|mov)$/i.test(filename)) continue
+              if (filename.toLowerCase().endsWith('.overlay.json')) {
+                const stem = filename.replace(/\.overlay\.json$/i, '')
+                const matchedVideo = catalog.list().find((item) => path.basename(item.id).replace(/\.[^.]+$/, '') === stem)
+                if (!matchedVideo) return send(res, 400, { error: `缺少 ${stem} 的视频`, missing: filename })
+                fs.writeFileSync(overlayPathFor(catalog.fileForAdmin(matchedVideo.id)), file.bytes)
+                continue
+              }
+              if (!filename || filename.includes('..')) return send(res, 400, { error: '头像文件不正确' })
+              fs.mkdirSync(avatarDir, { recursive: true })
+              fs.writeFileSync(path.join(avatarDir, filename), file.bytes)
+            }
+            await packFinishedFlvs({ recordDir: catalog.rootDir(), catalog })
+            const packedId = catalog.list().find((item) => path.basename(item.id).replace(/\.[^.]+$/, '') === path.basename(imported).replace(/\.[^.]+$/, ''))?.id || imported
+            return send(res, 200, { ok: true, id: packedId })
+          }
           if (kind !== 'video') return send(res, 400, { error: '导入类型不正确' })
           const ext = path.extname(filename || recordingId).toLowerCase() || '.flv'
           const id = recordingId.includes('/') ? recordingId : (matched?.id || `live/import/${stem}${ext}`)
           catalog.importClip({ id, bytes })
-          return send(res, 200, { ok: true, id })
+          await packFinishedFlvs({ recordDir: catalog.rootDir(), catalog })
+          const packedId = catalog.fileForAdmin(id.replace(/\.[^.]+$/, '.mp4')) ? id.replace(/\.[^.]+$/, '.mp4') : id
+          return send(res, 200, { ok: true, id: packedId })
         }
         return send(res, 404, { error: 'not found' })
       }
@@ -633,12 +679,34 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
           return send(res, error.status || 500, { error: error.message || '替换烧录回放失败' })
         }
       }
+      const recordingExportZip = '/api/admin/recordings/export-zip/'
+      if (req.method === 'GET' && url.pathname.startsWith(recordingExportZip)) {
+        if (!catalog) return send(res, 404, { error: 'not found' })
+        const id = decodeURIComponent(url.pathname.slice(recordingExportZip.length))
+        if (!catalog.fileForAdmin(id)) return send(res, 404, { error: '没有这个录像' })
+        const packed = buildRecordExportZip({ catalog, avatarDir, id })
+        res.writeHead(200, {
+          'content-type': 'application/zip',
+          'content-disposition': `attachment; filename="${packed.name}"`,
+          'content-length': packed.bytes.length,
+          'cache-control': 'no-cache',
+        })
+        res.end(packed.bytes)
+        return
+      }
       const recordingExport = '/api/admin/recordings/export/'
       if (req.method === 'GET' && url.pathname.startsWith(recordingExport)) {
         if (!catalog) return send(res, 404, { error: 'not found' })
         const id = decodeURIComponent(url.pathname.slice(recordingExport.length))
         if (!catalog.fileForAdmin(id)) return send(res, 404, { error: '没有这个录像' })
-        return send(res, 200, describeRecordExport({ catalog, avatarDir, id }))
+        const info = describeRecordExport({ catalog, avatarDir, id })
+        const folder = path.basename(id).replace(/\.[^.]+$/, '')
+        return send(res, 200, {
+          ...info,
+          folder,
+          zipName: `${folder}.zip`,
+          zipUrl: `/api/admin/recordings/export-zip/${encodeURIComponent(id)}`,
+        })
       }
       const recordingOverlay = '/api/admin/recordings/overlay/'
       if (req.method === 'GET' && url.pathname.startsWith(recordingOverlay)) {
@@ -722,6 +790,7 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
           try { filename = decodeURIComponent(rawName) } catch { filename = rawName }
           const bytes = await readRaw(req, 512 * 1024 * 1024, '视频需小于 512MB')
           catalog.upload(roleId, { filename, bytes })
+          await packFinishedFlvs({ recordDir: catalog.rootDir(), catalog })
           return send(res, 200, { recordings: catalog.listRole(roleId) })
         }
       }

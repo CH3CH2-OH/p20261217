@@ -4,7 +4,7 @@ import { handlePublish } from './recording.js'
 const require = createRequire(import.meta.url)
 const NodeMediaServer = require('node-media-server')
 
-export async function startRelay({ rtmpPort, httpPort, storeDir, recordDir, shouldRecord = () => false, livePath = () => '' }) {
+export async function startRelay({ rtmpPort, httpPort, storeDir, recordDir, shouldRecord = () => false, livePath = () => '', onPublish = () => {}, onUnpublish = () => {} }) {
   const server = new NodeMediaServer({
     bind: '0.0.0.0',
     rtmp: { port: rtmpPort },
@@ -23,7 +23,11 @@ export async function startRelay({ rtmpPort, httpPort, storeDir, recordDir, shou
   server.on('postPublish', (session) => {
     setImmediate(() => {
       try { handlePublish(session, deps) } catch { /* 推流结束或尚未发布时不录 */ }
+      try { onPublish(session) } catch { /* HLS 启动失败时页面继续等待画面 */ }
     })
+  })
+  server.on('donePublish', (session) => {
+    try { onUnpublish(session) } catch { /* 停播时清 HLS */ }
   })
   return {
     sync() {

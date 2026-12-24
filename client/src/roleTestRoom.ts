@@ -1,8 +1,8 @@
 import { diamondLabel, giftCaption } from './giftCopy.js'
 import { reportedLine } from './reportCopy.js'
 import { danmakuRemain, defaultDanmakuCopy, minePage, readDefaultDanmakuId, tierChoiceCopy, writeDefaultDanmakuId } from './danmakuOrder.js'
-import { playPlatformStream } from './flvPlayer.js'
-import { openLiveSound, unlockLiveSound } from './liveSound.js'
+import { playPlatformStream } from './livePlayer.js'
+import { liveSoundNeedsTap, openLiveSound, unlockLiveSound } from './liveSound.js'
 
 const phone = document.querySelector<HTMLElement>('.role-phone')!
 const progress = document.querySelector<HTMLElement>('#role-test-progress')!
@@ -403,11 +403,19 @@ export async function startRoleTestRoom(start: { hostName: string, aspectRatio: 
       if (error) reject(error)
       else resolve()
     }
+    let soundTried = false
     const playback = playPlatformStream(video, start.playbackUrl, {
       onPlaying() {
         pictureWait?.()
+        if (soundTried) return
+        soundTried = true
+        if (liveSoundNeedsTap()) {
+          video.muted = true
+          soundUnlock.arm()
+          return
+        }
         void openLiveSound(video).then((opened: boolean) => {
-          if (opened) soundUnlock.disarm()
+          if (opened && video.muted === false && video.paused === false) soundUnlock.disarm()
           else soundUnlock.arm()
         })
       },

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { WebSocket } from 'ws'
@@ -10,6 +11,9 @@ import { createApp, listen } from '../src/http.js'
 import { attachHub, audienceSnapshot, visibleDanmaku } from '../src/hub.js'
 import { createLiveStatus } from '../src/liveStatus.js'
 import { createRecordingCatalog } from '../src/recordingCatalog.js'
+import { packFinishedFlvs } from '../src/recordMp4.js'
+import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { createRecordBurnQueue } from '../src/recordBurnQueue.js'
 import { adminLogin, adminUsersFor } from './adminAuth.js'
 
@@ -61,6 +65,48 @@ async function start(viewer = () => null, extra = {}) {
   const { headers } = await adminLogin(base)
   return { base, room, store, hub, headers }
 }
+
+test('live flv paths are proxied and hls paths are gone', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-http-flv-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const room = createLiveRoom({
+    openSession: async () => ({ sessionId: 'sess_1', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {} }),
+  })
+  const missingMedia = createApp({
+    store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [],
+    adminUsers: adminUsersFor(root),
+  })
+  const missingBase = await listen(missingMedia)
+  assert.equal((await fetch(missingBase + '/media/live.flv')).status, 404)
+  assert.equal((await fetch(missingBase + '/media/role-test.flv')).status, 404)
+  assert.equal((await fetch(missingBase + '/media/live.m3u8')).status, 404)
+  assert.equal((await fetch(missingBase + '/media/role-test.m3u8')).status, 404)
+  assert.equal((await fetch(missingBase + '/media/hls/live/init.mp4')).status, 404)
+  assert.equal((await fetch(missingBase + '/api/playback-debug', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 404)
+  missingMedia.close()
+
+  const upstream = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'video/x-flv' })
+    res.end('FLV')
+  })
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+  const flvPort = upstream.address().port
+  const flvApp = createApp({
+    store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [],
+    adminUsers: adminUsersFor(root),
+    media: { httpPort: flvPort, streamName: () => 'livekey', testStreamName: () => 'testkey' },
+  })
+  const flvBase = await listen(flvApp)
+  const liveFlv = await fetch(flvBase + '/media/live.flv')
+  assert.equal(liveFlv.status, 200)
+  assert.equal(liveFlv.headers.get('content-type'), 'video/x-flv')
+  assert.equal(await liveFlv.text(), 'FLV')
+  const roleFlv = await fetch(flvBase + '/media/role-test.flv')
+  assert.equal(roleFlv.status, 200)
+  assert.equal(await roleFlv.text(), 'FLV')
+  upstream.close()
+  flvApp.close()
+})
 
 test('live start and stop need an admin session', async () => {
   const { base, headers } = await start()
@@ -1487,7 +1533,18 @@ async function startWithRecordings() {
   })
   const base = await listen(server)
   const { headers } = await adminLogin(base)
-  return { base, headers, catalog, roleDir, roleId }
+  return { base, headers, catalog, roleDir, roleId, recordDir }
+}
+
+function writeSampleFlv(file) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const result = spawnSync(createRequire(import.meta.url)('ffmpeg-static'), [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=10',
+    '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=44100',
+    '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-f', 'flv', file,
+  ], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr || 'ffmpeg failed to write sample flv')
 }
 
 test('pending recordings require admin and stay hidden from public replay after burned upload', async () => {
@@ -1526,19 +1583,41 @@ test('pending recordings require admin and stay hidden from public replay after 
 })
 
 test('library export lists files and downloads the timeline', async () => {
-  const { base, headers, roleId } = await startWithRecordings()
-  const flvId = `roles/${roleId}/1700000000000.flv`
-  const denied = await fetch(base + '/api/admin/recordings/export/' + encodeURIComponent(flvId))
+  const { base, headers, roleId, recordDir, catalog, roleDir } = await startWithRecordings()
+  writeSampleFlv(path.join(roleDir, '1700000000000.flv'))
+  assert.equal(await packFinishedFlvs({ recordDir, catalog }), 1)
+  const mp4Id = `roles/${roleId}/1700000000000.mp4`
+  const denied = await fetch(base + '/api/admin/recordings/export/' + encodeURIComponent(mp4Id))
   assert.equal(denied.status, 401)
-  const listed = await fetch(base + '/api/admin/recordings/export/' + encodeURIComponent(flvId), { headers })
+  const listed = await fetch(base + '/api/admin/recordings/export/' + encodeURIComponent(mp4Id), { headers })
   assert.equal(listed.status, 200)
   const body = await listed.json()
   assert.equal(body.overlay, true)
-  assert.equal(body.files.some((item) => item.name === '1700000000000.flv'), true)
+  assert.equal(body.files.some((item) => item.name === '1700000000000.mp4'), true)
   assert.equal(body.files.some((item) => item.name === '1700000000000.overlay.json'), true)
-  const overlay = await fetch(base + '/api/admin/recordings/overlay/' + encodeURIComponent(flvId), { headers })
+  const overlay = await fetch(base + '/api/admin/recordings/overlay/' + encodeURIComponent(mp4Id), { headers })
   assert.equal(overlay.status, 200)
   assert.match(await overlay.text(), /startedAt/)
+  const packed = await fetch(base + '/api/admin/recordings/export-zip/' + encodeURIComponent(mp4Id), { headers })
+  assert.equal(packed.status, 200)
+  assert.match(packed.headers.get('content-disposition') || '', /1700000000000\.zip/)
+  const zipBytes = Buffer.from(await packed.arrayBuffer())
+  assert.equal(zipBytes.subarray(0, 2).toString(), 'PK')
+})
+
+test('uploading a role flv packs it to mp4', async () => {
+  const { base, headers, roleId, recordDir } = await startWithRecordings()
+  const flv = path.join(os.tmpdir(), `upload-${Date.now()}.flv`)
+  writeSampleFlv(flv)
+  const uploaded = await fetch(`${base}/api/admin/roles/${roleId}/recordings`, {
+    method: 'POST',
+    headers: { ...headers, 'x-filename': 'clip.flv' },
+    body: fs.readFileSync(flv),
+  })
+  assert.equal(uploaded.status, 200)
+  const body = await uploaded.json()
+  assert.equal(body.recordings.some((item) => item.id.endsWith('.mp4') && item.source === 'upload'), true)
+  assert.equal(fs.readdirSync(path.join(recordDir, 'roles', roleId)).some((name) => name.endsWith('.flv') && name !== '1700000000000.flv'), false)
 })
 
 async function startWithBurn({ recordBurn = true, enabled = false, burnEnv = null } = {}) {

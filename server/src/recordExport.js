@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { overlayPathFor, readOverlayTimeline } from './liveOverlayLog.js'
+import { buildZip } from './recordZip.js'
 
 function avatarName(avatarUrl) {
   const name = String(avatarUrl || '').replace(/^\/media\/avatars\//, '')
@@ -53,6 +54,34 @@ export function describeRecordExport({ catalog, avatarDir = '', id = '' } = {}) 
     }
   }
   return { id, overlay: true, files, missing }
+}
+
+export function exportFolderName(id) {
+  return path.basename(String(id || '')).replace(/\.[^.]+$/, '')
+}
+
+export function buildRecordExportZip({ catalog, avatarDir = '', id = '' } = {}) {
+  const info = describeRecordExport({ catalog, avatarDir, id })
+  const full = catalog?.fileForAdmin(id)
+  if (!full) {
+    const error = new Error('没有这个录像')
+    error.status = 404
+    throw error
+  }
+  const folder = exportFolderName(id)
+  const entries = [{ name: `${folder}/${path.basename(id)}`, path: full }]
+  if (info.overlay) {
+    entries.push({ name: `${folder}/${folder}.overlay.json`, path: overlayPathFor(full) })
+    for (const file of info.files.filter((item) => item.kind === 'avatar')) {
+      entries.push({ name: `${folder}/avatars/${file.name}`, path: path.join(avatarDir, file.name) })
+    }
+  }
+  return {
+    name: `${folder}.zip`,
+    folder,
+    bytes: buildZip(entries),
+    missing: info.missing,
+  }
 }
 
 export function overlayFileForAdmin(catalog, id) {

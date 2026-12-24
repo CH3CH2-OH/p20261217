@@ -9,10 +9,19 @@ test('record burn stays on unless RECORD_BURN is 0', () => {
   assert.equal(recordBurnEnabled({ RECORD_BURN: '0' }), false)
 })
 
-test('the live server skips burn work when RECORD_BURN is 0', () => {
+test('the live server packs finished flv files and still skips burn work when RECORD_BURN is 0', () => {
   const source = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  assert.equal(source.includes('packFinishedFlvs'), true)
   assert.equal(source.includes('convertFinishedFlvs'), false)
   assert.equal(source.includes('markFinishedRecordings'), false)
+})
+
+test('the live server no longer starts hls playback', () => {
+  const source = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  assert.equal(source.includes('createLiveHls'), false)
+  assert.equal(source.includes('hls.start'), false)
+  assert.equal(source.includes('/media/role-test.m3u8'), false)
+  assert.equal(source.includes('packFinishedFlvs'), true)
 })
 
 test('production RECORD_BURN=0 ignores the basic-page switch', () => {

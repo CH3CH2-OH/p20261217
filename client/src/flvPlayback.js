@@ -1,3 +1,9 @@
+function muteForAutoplay(video) {
+  video.muted = true
+  if ('defaultMuted' in video) video.defaultMuted = true
+  video.setAttribute?.('muted', '')
+}
+
 export function playLiveFlv(video, url, {
   supported,
   createPlayer,
@@ -7,7 +13,7 @@ export function playLiveFlv(video, url, {
   autoplay = true,
 } = {}) {
   if (!supported) return { supported: false, play() {}, stop() {} }
-  video.muted = true
+  muteForAutoplay(video)
   let stopped = false
   let player = null
   let timer = null
@@ -30,6 +36,7 @@ export function playLiveFlv(video, url, {
   function start() {
     if (stopped) return
     recovering = false
+    if (video.muted !== false) muteForAutoplay(video)
     const current = createPlayer(url)
     player = current
     current.on('error', () => {

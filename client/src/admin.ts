@@ -137,10 +137,6 @@ let libraryKey = ''
 type LibraryClip = { id: string, startedAt: string, size: number, seconds?: number, shown: boolean, title?: string, source?: string }
 type LibraryGroup = { id: string, name: string, kind: string, recordings: LibraryClip[] }
 
-function isFlvReplay(id: string) {
-  return id.toLowerCase().endsWith('.flv')
-}
-
 function stopReplayPreview(video: HTMLVideoElement) {
   video.pause()
   video.removeAttribute('src')
@@ -153,7 +149,6 @@ function replayPreview(id: string, className: string) {
   thumb.className = className
   thumb.textContent = '▶'
   thumb.setAttribute('aria-label', '播放回放')
-  if (isFlvReplay(id)) return thumb
   thumb.addEventListener('click', (event) => {
     event.preventDefault()
     event.stopPropagation()
@@ -251,63 +246,39 @@ async function downloadAdminFile(url: string, name: string) {
     headers: { authorization: `Bearer ${sessionStorage.getItem('live.admin.session') || ''}` },
   })
   if (!response.ok) throw new Error('导出失败')
-  const blob = await response.blob()
+  const blob = new Blob([await response.arrayBuffer()], {
+    type: response.headers.get('content-type') || 'application/octet-stream',
+  })
   const link = document.createElement('a')
-  link.href = URL.createObjectURL(blob)
+  const href = URL.createObjectURL(blob)
+  link.href = href
   link.download = name
   link.click()
-  URL.revokeObjectURL(link.href)
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000)
 }
 
 async function exportLibraryClip(id: string) {
   const pack = await client().exportRecording(id)
-  for (const file of pack.files || []) {
-    await downloadAdminFile(file.url, file.name)
-    await new Promise((resolve) => setTimeout(resolve, 250))
-  }
+  await downloadAdminFile(pack.zipUrl, pack.zipName || `${pack.folder || 'replay'}.zip`)
   const missing = Array.isArray(pack.missing) ? pack.missing : []
   if (missing.some((name: string) => String(name).endsWith('.overlay.json'))) showNote('这条缺烧录元数据')
   const avatars = missing.filter((name: string) => !String(name).endsWith('.overlay.json'))
   if (avatars.length) showNote(`缺头像 ${avatars.join('、')}`)
-  if (!missing.length) showNote('已开始下载烧录文件')
+  if (!missing.length) showNote('已开始下载烧录文件夹')
 }
-
-document.querySelector<HTMLButtonElement>('#burn-start')!.addEventListener('click', async () => {
-  try {
-    await client().startBurn()
-    await refreshBurn()
-  } catch (reason) {
-    showError(reason)
-  }
-})
-document.querySelector<HTMLButtonElement>('#burn-pause')!.addEventListener('click', async () => {
-  try {
-    await client().pauseBurn()
-    await refreshBurn()
-  } catch (reason) {
-    showError(reason)
-  }
-})
-document.querySelector<HTMLButtonElement>('#burn-resume')!.addEventListener('click', async () => {
-  try {
-    await client().resumeBurn()
-    await refreshBurn()
-  } catch (reason) {
-    showError(reason)
-  }
-})
 burnImport.addEventListener('change', async () => {
   const files = [...(burnImport.files || [])]
   burnImport.value = ''
   if (!files.length) return
   const videos = new Set(files.filter((file) => importKind(file.name) === 'video').map((file) => importStem(file.name)))
-  const missing = files.filter((file) => importKind(file.name) === 'overlay' && !videos.has(importStem(file.name)))
+  const missing = files.filter((file) => importKind(file.name) === 'overlay' && !videos.has(importStem(file.name)) && !files.some((item) => importKind(item.name) === 'zip'))
   if (missing.length) {
     showError(new Error(`缺少 ${missing.map((file) => importStem(file.name)).join('、')} 的视频`))
     return
   }
   try {
     const ordered = [
+      ...files.filter((file) => importKind(file.name) === 'zip'),
       ...files.filter((file) => importKind(file.name) === 'video'),
       ...files.filter((file) => importKind(file.name) === 'overlay'),
       ...files.filter((file) => importKind(file.name) === 'avatar'),
@@ -327,6 +298,16 @@ burnList.addEventListener('click', async (event) => {
   try {
     if (button.dataset.action === 'export') {
       await exportLibraryClip(button.dataset.id)
+      return
+    }
+    if (button.dataset.action === 'start') {
+      await client().startBurn(button.dataset.id)
+      await refreshBurn()
+      return
+    }
+    if (button.dataset.action === 'pause') {
+      await client().pauseBurn(button.dataset.id)
+      await refreshBurn()
       return
     }
     if (button.dataset.action === 'download') {
@@ -412,6 +393,21 @@ function renderBurn(items: { id: string, status: string, progress: number, layer
     bar.append(fill)
     const actions = document.createElement('div')
     actions.className = 'burn-actions'
+    if (item.status === 'burning' || item.status === 'queued') {
+      const pause = document.createElement('button')
+      pause.type = 'button'
+      pause.dataset.action = 'pause'
+      pause.dataset.id = item.id
+      pause.textContent = '暂停'
+      actions.append(pause)
+    } else if (item.status !== 'done') {
+      const start = document.createElement('button')
+      start.type = 'button'
+      start.dataset.action = 'start'
+      start.dataset.id = item.id
+      start.textContent = '开始'
+      actions.append(start)
+    }
     const exportClip = document.createElement('button')
     exportClip.type = 'button'
     exportClip.dataset.action = 'export'
@@ -507,6 +503,7 @@ burnSetup.addEventListener('click', async () => {
 
 function importKind(name: string) {
   const lower = name.toLowerCase()
+  if (lower.endsWith('.zip')) return 'zip'
   if (lower.endsWith('.overlay.json')) return 'overlay'
   if (/\.(flv|mp4|webm|mov)$/.test(lower)) return 'video'
   return 'avatar'

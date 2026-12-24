@@ -49,45 +49,36 @@ test('a failed live connection is retried and the video starts muted', () => {
   assert.equal(players[1].destroyed, true)
 })
 
-test('a replay stays paused after the first frame until play is requested', () => {
-  const listeners = new Map()
-  const video = {
-    muted: false,
-    paused: true,
-    pauseCalls: 0,
-    addEventListener(name, fn) {
-      if (!listeners.has(name)) listeners.set(name, new Set())
-      listeners.get(name).add(fn)
-    },
-    removeEventListener(name, fn) { listeners.get(name)?.delete(fn) },
-    pause() { this.pauseCalls += 1; this.paused = true },
-    emit(name) { for (const fn of listeners.get(name) || []) fn() },
-  }
-  let playCalls = 0
-  const playback = playLiveFlv(video, '/media/recordings/a.flv', {
+test('a retried live connection keeps sound open after the viewer unmuted', () => {
+  const video = fakeVideo()
+  const players = []
+  const timers = []
+  const playback = playLiveFlv(video, '/media/live.flv', {
     supported: true,
-    autoplay: false,
     createPlayer() {
-      return {
-        on() {},
+      const handlers = {}
+      const player = {
+        on(name, fn) { handlers[name] = fn },
         attachMediaElement() {},
         load() {},
-        play() { playCalls += 1 },
+        play() {},
         pause() {},
         unload() {},
         detachMediaElement() {},
         destroy() {},
+        fail() { handlers.error() },
       }
+      players.push(player)
+      return player
     },
+    schedule(fn) { timers.push(fn); return timers.length },
+    cancel() {},
   })
-  assert.equal(playCalls, 1)
-  video.paused = false
-  video.emit('playing')
-  assert.equal(video.pauseCalls, 1)
-  playback.play()
-  video.emit('playing')
-  assert.equal(video.pauseCalls, 1)
-  assert.equal(playCalls, 2)
+  video.muted = false
+  players[0].fail()
+  timers[0]()
+  assert.equal(video.muted, false)
+  playback.stop()
 })
 
 test('an unsupported browser does not create a player', () => {

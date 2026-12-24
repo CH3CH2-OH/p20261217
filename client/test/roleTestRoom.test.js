@@ -13,11 +13,19 @@ test('role test room uses the private stream and never charges', () => {
   assert.match(source, /420/)
   assert.equal(source.includes('/api/live'), false)
   assert.equal(source.includes('/media/live.flv'), false)
+  assert.match(source, /livePlayer/)
+  assert.equal(source.includes('playHls'), false)
   assert.equal(source.includes('/api/gifts'), false)
   assert.equal(source.includes('/api/funloom/wallet'), false)
   assert.equal(source.includes('/api/funloom/recharge'), false)
   assert.equal(source.includes('openCheckoutUrl'), false)
   assert.equal(source.includes('WebSocket'), false)
+})
+
+test('admin role test falls back to the flv playback url', () => {
+  const source = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  assert.match(source, /\/media\/role-test\.flv/)
+  assert.equal(source.includes('/media/role-test.m3u8'), false)
 })
 
 test('admin starts the scaled watch room instead of the old tier select', () => {

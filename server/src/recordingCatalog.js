@@ -423,6 +423,9 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       if (ext === 'mp4') this.setAiMark(id)
       return this.listRole(roleId).find((item) => item.id === id)
     },
+    rootDir() {
+      return root
+    },
     archiveFinished({ streamKey, roleId, since }) {
       const dir = path.join(root, 'live', String(streamKey || ''))
       if (!streamKey || !fs.existsSync(dir)) return this.list()

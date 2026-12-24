@@ -56,6 +56,7 @@
           <div id="live-loading" class="live-loading" hidden>
             <span class="live-loading-spin" aria-hidden="true"></span>
           </div>
+          <button id="live-play" class="live-play" type="button" aria-label="播放" hidden>▶</button>
           <p id="player" class="row viewer visually-hidden" hidden><img id="avatar" class="avatar" alt="" hidden /><span id="name"></span></p>
           <header class="room-bar">
             <button id="room-back" class="room-back" type="button" aria-label="返回"><img src="/back-icon.png" alt="" /></button>
@@ -66,6 +67,7 @@
             </button>
           </header>
           <p class="ai-mark">AI生成</p>
+          <button id="live-mute" class="live-mute" type="button" aria-pressed="true" aria-label="取消静音"><img src="/mute-icon.png" alt="" /></button>
           <p id="gate" class="lead watch-gate">未登录可以看公屏，登录后才能发言。</p>
           <div id="audience-list" class="audience-list" hidden>
             <div class="audience-sheet-head">

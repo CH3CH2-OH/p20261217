@@ -259,6 +259,58 @@ export function remuxFlvToMp4(flvPath) {
   return encodeMarkedMp4(source, dest) ? dest : ''
 }
 
+export function copyFlvToMp4(flvPath) {
+  const source = path.resolve(flvPath)
+  if (!source.toLowerCase().endsWith('.flv') || !fs.existsSync(source)) return ''
+  const ffmpeg = ffmpegPath()
+  if (!ffmpeg) return ''
+  const dest = source.slice(0, -4) + '.mp4'
+  const temp = `${dest}.tmp.mp4`
+  try { fs.rmSync(temp, { force: true }) } catch { /* 上次留下的半成品可以覆盖 */ }
+  const result = spawnSync(ffmpeg, [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-i', source, '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', temp,
+  ], { encoding: 'utf8', windowsHide: true })
+  if (result.status !== 0 || !looksLikeMp4(temp)) {
+    try { fs.rmSync(temp, { force: true }) } catch { /* 失败时丢掉半成品 */ }
+    return ''
+  }
+  return finishMp4(temp, dest, source) ? dest : ''
+}
+
+export async function packFinishedFlvs({ recordDir, catalog, skipIds = [] } = {}) {
+  const root = path.resolve(recordDir)
+  const skip = new Set(Array.isArray(skipIds) ? skipIds : [])
+  const files = []
+  walkVideos(root, root, files)
+  let packed = 0
+  for (const id of files) {
+    if (!id.toLowerCase().endsWith('.flv') || skip.has(id)) continue
+    const flv = path.join(root, ...id.split('/'))
+    try {
+      if (!fs.existsSync(flv) || fs.statSync(flv).size === 0) continue
+    } catch {
+      continue
+    }
+    const mp4 = copyFlvToMp4(flv)
+    if (!mp4) continue
+    const mp4Id = id.slice(0, -4) + '.mp4'
+    try {
+      catalog.replaceId(id, mp4Id)
+      const overlayFrom = overlayPathFor(flv)
+      const overlayTo = overlayPathFor(mp4)
+      if (fs.existsSync(overlayFrom) && overlayFrom !== overlayTo && !fs.existsSync(overlayTo)) {
+        fs.renameSync(overlayFrom, overlayTo)
+      }
+      fs.rmSync(flv)
+      packed += 1
+    } catch {
+      /* 清单没改成就留下 FLV */
+    }
+  }
+  return packed
+}
+
 export async function convertFinishedFlvs({ recordDir, catalog, skipIds = [], avatarDir = '' }) {
   const root = path.resolve(recordDir)
   const skip = new Set(Array.isArray(skipIds) ? skipIds : [])

@@ -49,28 +49,25 @@ export function createRecordBurnQueue({
   allowed = () => false,
   burnClip = null,
 } = {}) {
-  let paused = false
   let current = ''
   let running = false
   let runPromise = null
   let items = []
-  const resumeWaiters = []
+  const resumeWaiters = new Map()
   const idleWaiters = []
 
   function persist() {
-    writeJsonAtomic(file, { paused, current, items })
+    writeJsonAtomic(file, { current, items })
   }
 
   function load() {
-    const saved = readJson(file, { paused: false, current: '', items: [] })
-    paused = saved.paused === true
+    const saved = readJson(file, { current: '', items: [] })
     current = typeof saved.current === 'string' ? saved.current : ''
     items = Array.isArray(saved.items) ? saved.items.filter((item) => item && typeof item.id === 'string') : []
     let changed = false
     for (const item of items) {
       if (item.status === 'burning') {
         item.status = 'paused'
-        paused = true
         changed = true
       }
     }
@@ -88,9 +85,18 @@ export function createRecordBurnQueue({
     for (const resolve of waiters) resolve()
   }
 
-  function wakePaused() {
-    const waiters = resumeWaiters.splice(0)
+  function wakePaused(id) {
+    const waiters = resumeWaiters.get(id) || []
+    resumeWaiters.delete(id)
     for (const resolve of waiters) resolve()
+  }
+
+  function waitFor(id) {
+    return new Promise((resolve) => {
+      const waiters = resumeWaiters.get(id) || []
+      waiters.push(resolve)
+      resumeWaiters.set(id, waiters)
+    })
   }
 
   async function defaultBurnClip(id, control) {
@@ -103,6 +109,7 @@ export function createRecordBurnQueue({
     let index = control.segmentIndex()
     while (index * SEGMENT_SECONDS < seconds) {
       await control.waitIfPaused()
+      if (control.paused()) return { ok: false, paused: true }
       const start = index * SEGMENT_SECONDS
       const duration = Math.min(SEGMENT_SECONDS, Math.max(0.1, seconds - start))
       let overlayFile = ''
@@ -131,6 +138,7 @@ export function createRecordBurnQueue({
       })
       if (encoded.killed) {
         await control.waitIfPaused()
+        if (control.paused()) return { ok: false, paused: true }
         continue
       }
       if (!encoded.ok) return { ok: false }
@@ -162,9 +170,11 @@ export function createRecordBurnQueue({
 
   function controlFor(item) {
     return {
+      paused() {
+        return item.status === 'paused'
+      },
       waitIfPaused() {
-        if (!paused) return Promise.resolve()
-        return new Promise((resolve) => resumeWaiters.push(resolve))
+        return Promise.resolve()
       },
       progress(value) {
         item.progress = Math.max(0, Math.min(100, Number(value) || 0))
@@ -184,10 +194,9 @@ export function createRecordBurnQueue({
   }
 
   async function pump() {
-    running = true
     try {
-      while (!paused) {
-        const next = items.find((item) => item.status === 'queued' || item.status === 'paused')
+      while (true) {
+        const next = items.find((item) => item.status === 'queued')
         if (!next) break
         current = next.id
         next.status = 'burning'
@@ -198,10 +207,11 @@ export function createRecordBurnQueue({
         } catch {
           result = { ok: false }
         }
-        if (paused) {
+        if (next.status === 'paused' || result?.paused) {
           next.status = 'paused'
+          current = ''
           persist()
-          break
+          continue
         }
         if (result?.id && result.id !== next.id) next.id = result.id
         next.status = result?.ok ? 'done' : 'failed'
@@ -211,7 +221,7 @@ export function createRecordBurnQueue({
       }
     } finally {
       running = false
-      if (!paused) current = current && itemFor(current)?.status === 'burning' ? current : ''
+      current = current && itemFor(current)?.status === 'burning' ? current : ''
       persist()
       notifyIdle()
     }
@@ -219,6 +229,7 @@ export function createRecordBurnQueue({
 
   function startPump() {
     if (running) return runPromise
+    running = true
     runPromise = pump()
     return runPromise
   }
@@ -229,7 +240,7 @@ export function createRecordBurnQueue({
       const byId = new Map(items.map((item) => [item.id, item]))
       return {
         allowed: allowed() === true,
-        paused,
+        paused: items.some((item) => item.status === 'paused'),
         current,
         items: listed.map((clip) => {
           const saved = byId.get(clip.id)
@@ -243,35 +254,35 @@ export function createRecordBurnQueue({
         }),
       }
     },
-    async start() {
+    async start(id) {
       if (!allowed()) throw Object.assign(new Error('烧录未开启'), { status: 403 })
-      paused = false
-      wakePaused()
-      const known = new Set(items.map((item) => item.id))
-      for (const clip of catalog.list()) {
-        if (catalog.isBurned(clip.id) || known.has(clip.id)) continue
-        items.push({ id: clip.id, status: 'queued', progress: 0, segmentIndex: 0 })
+      const clipId = String(id || '')
+      if (!clipId || !catalog.fileForAdmin(clipId)) throw Object.assign(new Error('没有这个录像'), { status: 404 })
+      if (catalog.isBurned(clipId)) return
+      let item = itemFor(clipId)
+      if (!item) {
+        item = { id: clipId, status: 'queued', progress: 0, segmentIndex: 0 }
+        items.push(item)
+      } else if (item.status !== 'burning' && item.status !== 'queued') {
+        item.status = 'queued'
       }
-      for (const item of items) {
-        if (item.status === 'paused' || item.status === 'failed') item.status = 'queued'
-      }
       persist()
-      await startPump()
-    },
-    pause() {
-      paused = true
-      const active = current ? itemFor(current) : items.find((item) => item.status === 'burning')
-      if (active) active.status = 'paused'
-      persist()
-      stopBurnEncode()
-    },
-    resume() {
-      paused = false
-      const active = current ? itemFor(current) : items.find((item) => item.status === 'paused')
-      if (active && active.status === 'paused') active.status = 'queued'
-      persist()
-      wakePaused()
+      wakePaused(clipId)
       startPump()
+    },
+    pause(id) {
+      const clipId = String(id || '')
+      const item = itemFor(clipId)
+      if (!item) return
+      if (item.status === 'queued' || item.status === 'burning') {
+        item.status = 'paused'
+        persist()
+        if (current === clipId) stopBurnEncode()
+        wakePaused(clipId)
+      }
+    },
+    resume(id) {
+      return this.start(id)
     },
     idle() {
       if (!running) return Promise.resolve()
@@ -283,6 +294,7 @@ export function createRecordBurnQueue({
         current = ''
         stopBurnEncode()
       }
+      wakePaused(id)
       persist()
       const work = workDirFor(tempDir, id)
       try { fs.rmSync(work, { recursive: true, force: true }) } catch { /* 临时目录下次再清 */ }

@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createRecordingCatalog } from '../src/recordingCatalog.js'
-import { burnAiMark, burnTempDir, concatBurnSegments, convertFinishedFlvs, markFinishedRecordings, remuxFlvToMp4, videoEncoder } from '../src/recordMp4.js'
+import { burnAiMark, burnTempDir, concatBurnSegments, convertFinishedFlvs, copyFlvToMp4, markFinishedRecordings, packFinishedFlvs, remuxFlvToMp4, videoEncoder } from '../src/recordMp4.js'
 import { overlayPathFor } from '../src/liveOverlayLog.js'
 
 const require = createRequire(import.meta.url)
@@ -66,6 +66,44 @@ function topLeftHasWhite(file) {
   }
   return white > 20
 }
+
+test('copy remux keeps the picture and does not burn AI生成', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-pack-'))
+  const flv = path.join(root, '1700000000000.flv')
+  writeSolidFlv(flv)
+  const mp4 = copyFlvToMp4(flv)
+  assert.equal(mp4, path.join(root, '1700000000000.mp4'))
+  assert.equal(fs.readFileSync(mp4).subarray(4, 8).toString(), 'ftyp')
+  assert.equal(fs.existsSync(flv), true)
+  assert.equal(topLeftHasWhite(mp4), false)
+})
+
+test('packing a finished flv replaces the catalog id and keeps the overlay', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-pack-'))
+  const recordDir = path.join(root, 'recordings')
+  const flv = path.join(recordDir, 'roles', 'roleA', '1700000000000.flv')
+  writeSampleFlv(flv)
+  fs.writeFileSync(overlayPathFor(flv), JSON.stringify({ startedAt: 1, events: [] }))
+  const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
+  catalog.setTitle('roles/roleA/1700000000000.flv', '开场')
+  assert.equal(await packFinishedFlvs({ recordDir, catalog }), 1)
+  assert.equal(fs.existsSync(flv), false)
+  assert.equal(fs.existsSync(path.join(recordDir, 'roles', 'roleA', '1700000000000.mp4')), true)
+  assert.equal(fs.existsSync(path.join(recordDir, 'roles', 'roleA', '1700000000000.overlay.json')), true)
+  assert.equal(catalog.listRole('roleA')[0].id, 'roles/roleA/1700000000000.mp4')
+  assert.equal(catalog.hasAiMark('roles/roleA/1700000000000.mp4'), false)
+})
+
+test('a broken flv stays when packing fails', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-pack-'))
+  const recordDir = path.join(root, 'recordings')
+  const flv = path.join(recordDir, 'live', 'room', '1700000000000.flv')
+  fs.mkdirSync(path.dirname(flv), { recursive: true })
+  fs.writeFileSync(flv, 'not-a-video')
+  const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
+  assert.equal(await packFinishedFlvs({ recordDir, catalog }), 0)
+  assert.equal(fs.existsSync(flv), true)
+})
 
 test('a finished flv remuxes to mp4 without dropping the recording', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-mp4-'))

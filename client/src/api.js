@@ -21,12 +21,13 @@ export function api(base, tokenReader, fetchImpl = fetch) {
   return {
     recordings: () => request('/api/admin/recordings'),
     exportRecording: (id) => request(`/api/admin/recordings/export/${encodeURIComponent(id)}`),
+    exportRecordingZip: (id) => `/api/admin/recordings/export-zip/${encodeURIComponent(id)}`,
     getBurn: () => request('/api/admin/burn'),
     getBurnEnv: () => request('/api/admin/burn/env'),
     setupBurnEnv: () => request('/api/admin/burn/env/setup', { method: 'POST' }),
-    startBurn: () => request('/api/admin/burn/start', { method: 'POST' }),
-    pauseBurn: () => request('/api/admin/burn/pause', { method: 'POST' }),
-    resumeBurn: () => request('/api/admin/burn/resume', { method: 'POST' }),
+    startBurn: (id) => request('/api/admin/burn/start', { method: 'POST', body: JSON.stringify({ id }) }),
+    pauseBurn: (id) => request('/api/admin/burn/pause', { method: 'POST', body: JSON.stringify({ id }) }),
+    resumeBurn: (id) => request('/api/admin/burn/resume', { method: 'POST', body: JSON.stringify({ id }) }),
     importBurnFile: (file, recordingId, kind) => request('/api/admin/burn/import', {
       method: 'POST',
       headers: {

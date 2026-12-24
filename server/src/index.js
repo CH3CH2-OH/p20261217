@@ -16,7 +16,7 @@ import { createRecordingCatalog } from './recordingCatalog.js'
 import { recordBurnAllowed, recordBurnEnabled } from './recordBurn.js'
 import { createRecordBurnQueue } from './recordBurnQueue.js'
 import { createBurnEnv } from './burnEnv.js'
-import { burnTempDir } from './recordMp4.js'
+import { burnTempDir, packFinishedFlvs } from './recordMp4.js'
 import { createLiveOverlayLog } from './liveOverlayLog.js'
 import { createLiveOverlayCapture } from './liveOverlayCapture.js'
 import { closeQueuedSessions, unlockLiveSessions } from './liveSessions.js'
@@ -199,6 +199,7 @@ room.subscribe((event) => {
     const roleId = store.activeRoleId()
     catalog.archiveFinished({ streamKey, roleId, since: broadcastStartedAt })
     broadcastStartedAt = 0
+    packFinishedFlvs({ recordDir, catalog }).catch(() => {})
   }
 })
 let publishAudience = () => {}
@@ -271,6 +272,7 @@ resetSessionStats = hub.resetSessionStats
 capturePeak = hub.capturePeak
 const port = Number(process.env.PORT || 3000)
 const host = process.env.HOST || '0.0.0.0'
+await packFinishedFlvs({ recordDir, catalog })
 server.listen(port, host, () => {
   const addresses = Object.values(os.networkInterfaces()).flat().filter((entry) => entry && (entry.family === 'IPv4' || entry.family === 4) && !entry.internal)
   const urls = addresses.map((entry) => `http://${entry.address}:${port}`)

@@ -39,7 +39,18 @@ test('a kicked watch page shows a confirm-only dialog and becomes a guest', () =
   assert.doesNotMatch(html, /id="kick-cancel"/)
   assert.match(script, /session\.replaced/)
   assert.match(script, /function openKickDialog/)
-  assert.match(script, /kickOk\.addEventListener\('click'[\s\S]*\/dlm\?funloom=1/)
+  const replaced = script.slice(script.indexOf("event.type === 'session.replaced'"), script.indexOf("event.type === 'error'"))
+  assert.match(replaced, /openKickDialog\(/)
+  assert.equal(replaced.includes('stopPlayback'), false)
+  const kickClick = script.slice(script.indexOf("kickOk.addEventListener('click'"), script.indexOf("kickDialog.addEventListener('click'"))
+  assert.match(kickClick, /showGuest\(/)
+  assert.equal(kickClick.includes('/dlm?funloom=1'), false)
+  assert.equal(kickClick.includes('stopPlayback'), false)
+  const guest = script.slice(script.indexOf('function showGuest'), script.indexOf('function showPlayer'))
+  assert.match(guest, /connect\(/)
+  assert.equal(guest.includes('stopPlayback'), false)
+  const boot = script.slice(script.indexOf('const returning = await finishCallback'))
+  assert.match(boot, /showGuest\(/)
 })
 
 test('unsigned live-room clicks on 我的, the composer, and 选档 open a login dialog', () => {
@@ -49,9 +60,15 @@ test('unsigned live-room clicks on 我的, the composer, and 选档 open a login
   assert.match(html, /请先登录/)
   assert.match(script, /function openLoginDialog/)
   assert.match(script, /function requireLogin/)
+  assert.match(html, /id="login-cancel"/)
+  assert.match(html, /id="login-go"/)
   assert.match(script, /scButton\.addEventListener\('click'[\s\S]*requireLogin/)
   assert.match(script, /composer\.addEventListener\('click'[\s\S]*requireLogin/)
   assert.match(script, /chat\.addEventListener\('submit'[\s\S]*requireLogin/)
+  const changeTierClick = script.slice(script.indexOf("changeTier.addEventListener('click'"), script.indexOf('function postChat'))
+  assert.match(changeTierClick, /requireLogin/)
+  assert.match(script, /login-cancel[\s\S]*closeLoginDialog/)
+  assert.match(script, /loginGo\.addEventListener\('click'[\s\S]*startLogin/)
 })
 
 test('watch live room width follows the screen instead of viewport height', () => {
@@ -80,6 +97,19 @@ test('going live reveals the studio and stops lobby replays before the live vide
   assert.match(css, /body\.watch\s+#studio\s+\.stage\s+video\s*\{[^}]*pointer-events:\s*none/)
 })
 
+test('watch live playback uses flv directly', () => {
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const picker = fs.readFileSync(new URL('../src/livePlayer.js', import.meta.url), 'utf8')
+  const player = fs.readFileSync(new URL('../src/flvPlayer.js', import.meta.url), 'utf8')
+  assert.match(script, /livePlayer/)
+  assert.match(picker, /flvPlayer/)
+  assert.equal(picker.includes('liveStreamUrl'), false)
+  assert.equal(picker.includes('.m3u8'), false)
+  assert.match(player, /mpegts/)
+  assert.equal(fs.existsSync(new URL('../src/hlsPlayer.js', import.meta.url)), false)
+  assert.equal(fs.existsSync(new URL('../src/liveStreamUrl.js', import.meta.url)), false)
+})
+
 test('live studio shows a loading spinner until the picture plays, without a native play button', () => {
   const html = fs.readFileSync(new URL('../watch.html', import.meta.url), 'utf8')
   const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
@@ -90,18 +120,39 @@ test('live studio shows a loading spinner until the picture plays, without a nat
   const enter = script.slice(script.indexOf('function enterLiveStudio'), script.indexOf('function showLobby'))
   const liveState = script.slice(script.indexOf("if (event.type === 'live.state')"), script.indexOf('function connect()'))
   assert.equal(video.includes('autoplay'), false)
+  assert.equal(video.includes('muted'), true)
   assert.match(studio, /id="live-loading"/)
   assert.match(studio, /live-loading-spin/)
+  assert.match(studio, /id="live-play"/)
+  assert.match(studio, /aria-label="播放"/)
   assert.match(css, /#live-loading\s*\{[^}]*position:\s*absolute/)
+  assert.match(css, /#live-loading\s*\{[^}]*background:\s*transparent/)
   assert.match(css, /\.live-loading-spin\s*\{[^}]*animation:/)
+  assert.match(css, /#live-play\s*\{[^}]*position:\s*absolute/)
+  assert.match(css, /#live-play\s*\{[^}]*pointer-events:\s*auto/)
+  assert.match(script, /function keepLiveVideoInline[\s\S]*autoplay = false/)
   assert.match(css, /#studio\s+\.stage\s+video::-webkit-media-controls-start-playback-button/)
   assert.match(play, /showLiveLoading\(/)
   assert.match(play, /hideLiveLoading\(/)
+  assert.match(play, /showLivePlay\(/)
   assert.match(play, /onPlaying\(\)\s*\{[\s\S]*hideLiveLoading\(/)
+  assert.match(play, /onPlaying\(\)\s*\{[\s\S]*hideLivePlay\(/)
+  assert.match(play, /timeupdate/)
+  assert.match(play, /liveSoundNeedsTap\(/)
+  assert.match(script, /livePlay\.addEventListener\('click'/)
+  assert.match(script, /livePlayback\?\.play\(/)
+  assert.match(script, /startedByTap/)
+  const tap = script.slice(script.indexOf("livePlay.addEventListener('click'"), script.indexOf('function formatDuration'))
+  const pausedTap = tap.slice(tap.indexOf('if (video.paused)'), tap.indexOf('openSound()'))
+  assert.match(pausedTap, /keepLiveVideoInline\(video\)/)
+  assert.match(pausedTap, /livePlayback\?\.play\(\)/)
+  assert.equal(pausedTap.includes('openSound'), false)
   assert.match(enter, /showLiveLoading\(/)
   assert.match(liveState, /showLiveLoading\(/)
   assert.match(script, /function hideLiveLoading/)
+  assert.match(script, /function hideLivePlay/)
   assert.match(script, /session\.closed[\s\S]*hideLiveLoading\(/)
+  assert.match(script, /session\.closed[\s\S]*hideLivePlay\(/)
 })
 
 test('watch player keeps a full size from the room bar to the screen bottom before the picture loads', () => {
@@ -141,8 +192,8 @@ test('watch and admin pages open separately, and the watch page is a phone colum
 
 test('off-air replays play uploaded files with the native video element', () => {
   const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
-  assert.match(script, /item.kind \|\| 'flv'/)
-  assert.match(script, /clip.kind === 'file'/)
+  assert.match(script, /item.kind \|\| 'file'/)
+  assert.match(script, /video\.src = clip\.url/)
 })
 
 test('new schedules can turn replay recording on or off', () => {
@@ -176,11 +227,16 @@ test('admin has a replay library tab and the basic page no longer lists recordin
   assert.match(script, /未分类/)
 })
 
-test('admin replay cards keep a play mark for flv files', () => {
+test('admin replay cards keep a play mark until the mp4 preview opens', () => {
   const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
-  assert.match(script, /function isFlvReplay/)
+  assert.equal(script.includes('function isFlvReplay'), false)
   assert.match(script, /library-thumb/)
   assert.match(script, /thumb\.textContent = '▶'/)
+})
+
+test('client package depends on mpegts for flv live playback', () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(typeof pkg.dependencies['mpegts.js'], 'string')
 })
 
 test('admin mp4 replay cards wait for a tap before creating a video player', () => {
@@ -259,6 +315,28 @@ test('replay library cards can export burn files', () => {
   assert.match(script, /dataset.action = 'export'/)
   assert.match(script, /导出/)
   assert.match(api, /\/api\/admin\/recordings\/export\//)
+  assert.match(api, /\/api\/admin\/recordings\/export-zip\//)
+  assert.match(script, /zipUrl/)
+})
+
+test('burn tab starts and pauses one clip at a time', () => {
+  const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const api = fs.readFileSync(new URL('../src/api.js', import.meta.url), 'utf8')
+  assert.equal(admin.includes('id="burn-start"'), false)
+  assert.equal(admin.includes('id="burn-pause"'), false)
+  assert.equal(admin.includes('id="burn-resume"'), false)
+  assert.match(script, /dataset.action = 'start'/)
+  assert.match(script, /dataset.action = 'pause'/)
+  assert.match(api, /startBurn: \(id\)/)
+  assert.match(api, /pauseBurn: \(id\)/)
+})
+
+test('library export saves flv recordings from the downloaded bytes', () => {
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const download = script.slice(script.indexOf('async function downloadAdminFile'), script.indexOf('async function exportLibraryClip'))
+  assert.match(download, /arrayBuffer\(/)
+  assert.equal(download.includes('.blob()'), false)
 })
 
 test('replay library uses the same board layout as roles', () => {
@@ -791,16 +869,12 @@ test('tapping an off-air replay video opens the replay player', () => {
   assert.equal(lobby.includes('video.controls = true'), false)
 })
 
-test('an iPhone replay arms the video before the tap and plays inline', () => {
+test('an iPhone replay uses the native video element and plays inline', () => {
   const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
   const lobby = script.slice(script.indexOf('function showLobby'), script.indexOf('let lobbyRequest'))
-  const flv = lobby.slice(lobby.indexOf("clip.kind === 'flv'"))
-  const armAt = flv.indexOf('void arm.arm()')
-  const playAt = flv.indexOf('playClip =')
-  assert.equal(armAt >= 0 && playAt > armAt, true)
-  assert.match(flv, /createReplayArm\(/)
-  assert.match(flv, /builtFor === replayListEpoch/)
-  assert.equal(flv.includes('builtFor !== lobbyRequest'), false)
+  assert.equal(lobby.includes("clip.kind === 'flv'"), false)
+  assert.equal(lobby.includes('createReplayArm('), false)
+  assert.match(lobby, /video\.src = clip\.url/)
   assert.match(lobby, /playButton\.addEventListener\('click'/)
   assert.match(lobby, /webkit-playsinline|playsInline/)
   assert.equal(lobby.includes('webkitEnterFullscreen'), false)
@@ -895,7 +969,7 @@ test('admin room panel reads the live snapshot as soon as the page opens', () =>
 test('off-air mp4 replays do not preload the whole file before play', () => {
   const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
   const lobby = script.slice(script.indexOf('function showLobby'), script.indexOf('let lobbyRequest'))
-  const file = lobby.slice(lobby.indexOf("clip.kind === 'file'"), lobby.indexOf("clip.kind === 'flv'"))
+  const file = lobby.slice(lobby.indexOf('video.src = clip.url') - 80, lobby.indexOf('video.src = clip.url') + 220)
   assert.equal(file.includes("preload = 'auto'"), false)
   assert.equal(file.includes('video.load()'), false)
   assert.match(file, /preload = 'metadata'|preload = 'none'/)
@@ -1127,10 +1201,40 @@ test('live rooms open with sound on and without an unmute button', () => {
   assert.equal(watch.includes('unmute.hidden = false'), false)
 })
 
+test('live studio shows a mute button that reflects and toggles the current sound state', () => {
+  const html = fs.readFileSync(new URL('../watch.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
+  const studio = html.slice(html.indexOf('id="studio"'), html.indexOf('id="kick-dialog"'))
+  assert.match(studio, /id="live-mute"/)
+  assert.match(studio, /aria-pressed=/)
+  assert.match(studio, /id="live-mute"[^>]*>\s*<img[^>]+src="\/mute-icon\.png"/)
+  assert.equal(studio.includes('>静音<'), false)
+  assert.equal(studio.includes('>有声<'), false)
+  assert.equal(fs.existsSync(new URL('../public/mute-icon.png', import.meta.url)), true)
+  assert.equal(fs.existsSync(new URL('../public/sound-icon.png', import.meta.url)), true)
+  assert.match(css, /#live-mute\s*\{[^}]*position:\s*absolute/)
+  assert.match(css, /#live-mute\s*\{[^}]*top:\s*calc\(var\(--watch-room-bar\)\s*\+\s*8px\)/)
+  assert.match(css, /#live-mute\s*\{[^}]*right:\s*12px/)
+  assert.match(css, /#live-mute\s+img\s*\{[^}]*width:\s*16px/)
+  assert.match(script, /function paintLiveMute/)
+  assert.match(script, /video\.muted/)
+  assert.match(script, /\/mute-icon\.png/)
+  assert.match(script, /\/sound-icon\.png/)
+  assert.match(script, /bindLiveMuteButton\(liveMute/)
+  const sound = fs.readFileSync(new URL('../src/liveSound.js', import.meta.url), 'utf8')
+  assert.match(sound, /button\.addEventListener\('pointerdown'/)
+  assert.match(sound, /button\.addEventListener\('click'/)
+  assert.match(sound, /stopPropagation/)
+  assert.match(script, /openLiveSound/)
+  assert.match(script, /closeLiveSound/)
+  assert.match(script, /volumechange/)
+})
+
 test('watch page returns to the lobby as soon as the room is closing', () => {
   const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
   const lobby = script.slice(script.indexOf('function showLobby'), script.indexOf('let lobbyRequest'))
-  const liveState = script.slice(script.indexOf("if (event.type === 'live.state')"), script.indexOf("if (event.type === 'live.state')") + 900)
+  const liveState = script.slice(script.indexOf("if (event.type === 'live.state')"), script.indexOf('function connect()'))
   assert.match(lobby, /body\.status === 'live' \|\| body\.status === 'starting'/)
   assert.equal(lobby.includes("body.status === 'closing'"), false)
   assert.match(liveState, /event\.status === 'live' \|\| event\.status === 'starting'/)

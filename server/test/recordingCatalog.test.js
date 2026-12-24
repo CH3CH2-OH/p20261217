@@ -3,11 +3,15 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { createRecordingCatalog } from '../src/recordingCatalog.js'
 import { createApp, listen } from '../src/http.js'
 import { createConfigStore } from '../src/configStore.js'
 import { fileURLToPath } from 'node:url'
 import { adminLogin, adminUsersFor } from './adminAuth.js'
+
+const require = createRequire(import.meta.url)
 
 function catalogWithFile() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
@@ -262,10 +266,14 @@ test('manual upload lands in the role folder and stays hidden', () => {
 test('mp4 recordings report duration from the file', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
   const recordDir = path.join(root, 'recordings')
-  const source = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../data/recordings/roles/8614ac56429b/1797846364618.mp4')
   const dest = path.join(recordDir, 'roles', 'roleA', '1700000001000.mp4')
   fs.mkdirSync(path.dirname(dest), { recursive: true })
-  fs.copyFileSync(source, dest)
+  const result = spawnSync(require('ffmpeg-static'), [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', 'color=c=blue:size=160x120:rate=10',
+    '-t', '17', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', dest,
+  ], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr || 'ffmpeg failed to write sample mp4')
   const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
   assert.equal(catalog.listRole('roleA')[0].seconds, 17)
 })
