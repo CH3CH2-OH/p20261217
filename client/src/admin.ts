@@ -1,8 +1,6 @@
 import { api } from './api.js'
 import { loadAdminMedia } from './adminMedia.js'
 import { muteDurationCopy } from './muteCopy.js'
-import { playPlatformStream } from './flvPlayer.js'
-import { openLiveSound, unlockLiveSound } from './liveSound.js'
 import { diamondLabel } from './giftCopy.js'
 import { roleStatusText } from './roleStatus.js'
 import { fitRolePhone, hideRoleTestProgress, pauseRoleTestRoom, resumeRoleTestRoom, showRoleTestProgress, startRoleTestRoom, stopRoleTestRoom } from './roleTestRoom.js'
@@ -17,6 +15,7 @@ const tabRoles = document.querySelector<HTMLButtonElement>('#tab-roles')!
 const tabRoom = document.querySelector<HTMLButtonElement>('#tab-room')!
 const tabBasic = document.querySelector<HTMLButtonElement>('#tab-basic')!
 const tabLibrary = document.querySelector<HTMLButtonElement>('#tab-library')!
+const tabBurn = document.querySelector<HTMLButtonElement>('#tab-burn')!
 const tabTools = document.querySelector<HTMLButtonElement>('#tab-tools')!
 const tabProducts = document.querySelector<HTMLButtonElement>('#tab-products')!
 const tabReports = document.querySelector<HTMLButtonElement>('#tab-reports')!
@@ -25,12 +24,21 @@ const panelRoles = document.querySelector<HTMLElement>('#panel-roles')!
 const panelRoom = document.querySelector<HTMLElement>('#panel-room')!
 const panelBasic = document.querySelector<HTMLElement>('#panel-basic')!
 const panelLibrary = document.querySelector<HTMLElement>('#panel-library')!
+const panelBurn = document.querySelector<HTMLElement>('#panel-burn')!
 const panelTools = document.querySelector<HTMLElement>('#panel-tools')!
 const panelProducts = document.querySelector<HTMLElement>('#panel-products')!
 const panelReports = document.querySelector<HTMLElement>('#panel-reports')!
 const panelAccounts = document.querySelector<HTMLElement>('#panel-accounts')!
-const panels = { roles: panelRoles, room: panelRoom, basic: panelBasic, library: panelLibrary, tools: panelTools, products: panelProducts, reports: panelReports, accounts: panelAccounts }
-const tabs = { roles: tabRoles, room: tabRoom, basic: tabBasic, library: tabLibrary, tools: tabTools, products: tabProducts, reports: tabReports, accounts: tabAccounts }
+const panels = { roles: panelRoles, room: panelRoom, basic: panelBasic, library: panelLibrary, burn: panelBurn, tools: panelTools, products: panelProducts, reports: panelReports, accounts: panelAccounts }
+const tabs = { roles: tabRoles, room: tabRoom, basic: tabBasic, library: tabLibrary, burn: tabBurn, tools: tabTools, products: tabProducts, reports: tabReports, accounts: tabAccounts }
+const burnList = document.querySelector<HTMLElement>('#burn-list')!
+const burnEmpty = document.querySelector<HTMLElement>('#burn-empty')!
+const burnImport = document.querySelector<HTMLInputElement>('#burn-import')!
+const burnSetup = document.querySelector<HTMLButtonElement>('#burn-setup')!
+const burnEnv = document.querySelector<HTMLElement>('#burn-env')!
+let burnPoll = 0
+let burnEnvPoll = 0
+let burnKey = ''
 const adminLoginForm = document.querySelector<HTMLFormElement>('#admin-login')!
 const adminLoginError = document.querySelector<HTMLElement>('#admin-login-error')!
 const adminShell = document.querySelector<HTMLElement>('.shell')!
@@ -54,7 +62,6 @@ const rolesEmpty = document.querySelector<HTMLElement>('#roles-empty')!
 const roleOverview = document.querySelector<HTMLElement>('#role-overview')!
 const roleEditor = document.querySelector<HTMLElement>('#role-editor')!
 const newRole = document.querySelector<HTMLButtonElement>('#new-role')!
-const backRoles = document.querySelector<HTMLButtonElement>('#back-roles')!
 let editingRoleId = ''
 let editorActive = false
 type RoleReplay = { id: string, title: string, seconds: number, shown?: boolean, source?: string, startedAt?: string }
@@ -220,12 +227,17 @@ function renderLibrary(groups: LibraryGroup[]) {
       show.dataset.id = video.id
       show.dataset.shown = String(video.shown)
       show.textContent = video.shown ? '取消显示' : '显示'
+      const exportClip = document.createElement('button')
+      exportClip.type = 'button'
+      exportClip.dataset.action = 'export'
+      exportClip.dataset.id = video.id
+      exportClip.textContent = '导出'
       const remove = document.createElement('button')
       remove.type = 'button'
       remove.dataset.action = 'delete'
       remove.dataset.id = video.id
       remove.textContent = '删除'
-      actions.append(saveTitle, show, remove)
+      actions.append(saveTitle, show, exportClip, remove)
       item.append(preview, label, meta, title, actions)
       cards.append(item)
     }
@@ -234,10 +246,111 @@ function renderLibrary(groups: LibraryGroup[]) {
   }
 }
 
+async function downloadAdminFile(url: string, name: string) {
+  const response = await fetch(url, {
+    headers: { authorization: `Bearer ${sessionStorage.getItem('live.admin.session') || ''}` },
+  })
+  if (!response.ok) throw new Error('导出失败')
+  const blob = await response.blob()
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(blob)
+  link.download = name
+  link.click()
+  URL.revokeObjectURL(link.href)
+}
+
+async function exportLibraryClip(id: string) {
+  const pack = await client().exportRecording(id)
+  for (const file of pack.files || []) {
+    await downloadAdminFile(file.url, file.name)
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+  const missing = Array.isArray(pack.missing) ? pack.missing : []
+  if (missing.some((name: string) => String(name).endsWith('.overlay.json'))) showNote('这条缺烧录元数据')
+  const avatars = missing.filter((name: string) => !String(name).endsWith('.overlay.json'))
+  if (avatars.length) showNote(`缺头像 ${avatars.join('、')}`)
+  if (!missing.length) showNote('已开始下载烧录文件')
+}
+
+document.querySelector<HTMLButtonElement>('#burn-start')!.addEventListener('click', async () => {
+  try {
+    await client().startBurn()
+    await refreshBurn()
+  } catch (reason) {
+    showError(reason)
+  }
+})
+document.querySelector<HTMLButtonElement>('#burn-pause')!.addEventListener('click', async () => {
+  try {
+    await client().pauseBurn()
+    await refreshBurn()
+  } catch (reason) {
+    showError(reason)
+  }
+})
+document.querySelector<HTMLButtonElement>('#burn-resume')!.addEventListener('click', async () => {
+  try {
+    await client().resumeBurn()
+    await refreshBurn()
+  } catch (reason) {
+    showError(reason)
+  }
+})
+burnImport.addEventListener('change', async () => {
+  const files = [...(burnImport.files || [])]
+  burnImport.value = ''
+  if (!files.length) return
+  const videos = new Set(files.filter((file) => importKind(file.name) === 'video').map((file) => importStem(file.name)))
+  const missing = files.filter((file) => importKind(file.name) === 'overlay' && !videos.has(importStem(file.name)))
+  if (missing.length) {
+    showError(new Error(`缺少 ${missing.map((file) => importStem(file.name)).join('、')} 的视频`))
+    return
+  }
+  try {
+    const ordered = [
+      ...files.filter((file) => importKind(file.name) === 'video'),
+      ...files.filter((file) => importKind(file.name) === 'overlay'),
+      ...files.filter((file) => importKind(file.name) === 'avatar'),
+    ]
+    for (const file of ordered) {
+      await client().importBurnFile(file, importStem(file.name), importKind(file.name))
+    }
+    await refreshBurn()
+    showNote('烧录文件已导入')
+  } catch (reason) {
+    showError(reason)
+  }
+})
+burnList.addEventListener('click', async (event) => {
+  const button = (event.target as HTMLElement).closest('button')
+  if (!button?.dataset.id || !button.dataset.action) return
+  try {
+    if (button.dataset.action === 'export') {
+      await exportLibraryClip(button.dataset.id)
+      return
+    }
+    if (button.dataset.action === 'download') {
+      if (!button.dataset.id.toLowerCase().endsWith('.mp4')) throw new Error('这条还没有烧好的 MP4')
+      await downloadAdminFile(`/api/admin/recordings/file/${encodeURIComponent(button.dataset.id)}`, button.dataset.id.split('/').pop() || 'replay.mp4')
+      return
+    }
+    if (button.dataset.action === 'delete' && !window.confirm('删除这个录像？')) return
+    await client().deleteRecording(button.dataset.id)
+    await refreshBurn()
+    showNote('录像已删除')
+  } catch (reason) {
+    showError(reason)
+  }
+})
+
 libraryGroups.addEventListener('click', async (event) => {
   const button = (event.target as HTMLElement).closest('button')
   if (!button?.dataset.id || !button.dataset.action) return
   try {
+    if (button.dataset.action === 'export') {
+      await exportLibraryClip(button.dataset.id)
+      return
+    }
     if (button.dataset.action === 'delete' && !window.confirm('删除这个录像？')) return
     const titleInput = button.closest('article')?.querySelector('input')
     const body = button.dataset.action === 'delete'
@@ -260,6 +373,149 @@ async function refreshLibrary() {
   renderLibrary(groups)
 }
 
+function applyBurnSwitch(schedule: RoomSchedule) {
+  const box = basicForm.elements.namedItem('recordBurn') as HTMLInputElement
+  box.disabled = schedule.recordBurnLocked === true
+  box.checked = schedule.recordBurnLocked === true ? false : schedule.recordBurn === true
+  tabBurn.hidden = schedule.recordBurnAllowed !== true
+  if (tabBurn.hidden && !panelBurn.hidden) showConfig('basic')
+}
+
+function burnStatusText(status: string) {
+  if (status === 'queued') return '排队'
+  if (status === 'burning') return '烧录中'
+  if (status === 'paused') return '已暂停'
+  if (status === 'done') return '已完成'
+  if (status === 'failed') return '失败'
+  return '未烧录'
+}
+
+function renderBurn(items: { id: string, status: string, progress: number, layers: string[] }[]) {
+  burnKey = JSON.stringify(items)
+  burnList.replaceChildren()
+  burnEmpty.hidden = items.length > 0
+  const list = document.createElement('div')
+  list.className = 'burn-list'
+  for (const item of items) {
+    const card = document.createElement('article')
+    card.className = 'burn-card'
+    const title = document.createElement('h3')
+    title.textContent = item.id
+    const meta = document.createElement('p')
+    meta.textContent = `${burnStatusText(item.status)} · ${item.progress || 0}%`
+    const layers = document.createElement('p')
+    layers.textContent = `烧录内容：${(item.layers || []).join('、')}`
+    const bar = document.createElement('div')
+    bar.className = 'burn-progress'
+    const fill = document.createElement('span')
+    fill.style.width = `${Math.max(0, Math.min(100, item.progress || 0))}%`
+    bar.append(fill)
+    const actions = document.createElement('div')
+    actions.className = 'burn-actions'
+    const exportClip = document.createElement('button')
+    exportClip.type = 'button'
+    exportClip.dataset.action = 'export'
+    exportClip.dataset.id = item.id
+    exportClip.textContent = '导出'
+    const download = document.createElement('button')
+    download.type = 'button'
+    download.dataset.action = 'download'
+    download.dataset.id = item.id
+    download.textContent = '下载 MP4'
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.dataset.action = 'delete'
+    remove.dataset.id = item.id
+    remove.textContent = '删除'
+    actions.append(exportClip, download, remove)
+    card.append(title, meta, layers, bar, actions)
+    list.append(card)
+  }
+  burnList.append(list)
+}
+
+async function refreshBurn() {
+  const body = await client().getBurn()
+  const items = body.items || []
+  const key = JSON.stringify(items)
+  if (key === burnKey) return
+  renderBurn(items)
+}
+
+function startBurnPoll() {
+  window.clearInterval(burnPoll)
+  burnPoll = window.setInterval(() => {
+    if (panelBurn.hidden) return
+    refreshBurn().catch(() => {})
+  }, 1000)
+}
+
+function burnStepText(step: string) {
+  if (step === 'node') return '检查 Node'
+  if (step === 'deps') return '安装依赖'
+  if (step === 'ffmpeg') return '检查 ffmpeg'
+  if (step === 'temp') return '检查 ffmpeg'
+  if (step === 'nvidia') return '检查 NVIDIA 驱动'
+  if (step === 'encoder') return '检查 NVIDIA 驱动'
+  return ''
+}
+
+function paintBurnEnv(body: { ready?: boolean, installing?: boolean, step?: string, encoder?: string, error?: string, message?: string }) {
+  burnSetup.disabled = body.installing === true
+  burnSetup.textContent = body.installing ? '安装中' : '安装烧录环境'
+  if (body.error) {
+    burnEnv.hidden = false
+    burnEnv.textContent = body.error
+    return
+  }
+  if (body.installing) {
+    burnEnv.hidden = false
+    burnEnv.textContent = burnStepText(body.step || '')
+    return
+  }
+  if (body.ready) {
+    burnEnv.hidden = false
+    const encoder = body.encoder === 'h264_nvenc' ? 'NVIDIA 硬件编码' : 'CPU 编码'
+    burnEnv.textContent = `烧录环境已就绪，当前使用 ${encoder}`
+    return
+  }
+  burnEnv.hidden = true
+  burnEnv.textContent = ''
+}
+
+async function refreshBurnEnv() {
+  paintBurnEnv(await client().getBurnEnv())
+}
+
+function startBurnEnvPoll() {
+  window.clearInterval(burnEnvPoll)
+  burnEnvPoll = window.setInterval(() => {
+    if (panelBurn.hidden) return
+    refreshBurnEnv().catch(() => {})
+  }, 1000)
+}
+
+burnSetup.addEventListener('click', async () => {
+  if (burnSetup.disabled) return
+  try {
+    paintBurnEnv(await client().setupBurnEnv())
+    startBurnEnvPoll()
+  } catch (reason) {
+    showError(reason)
+  }
+})
+
+function importKind(name: string) {
+  const lower = name.toLowerCase()
+  if (lower.endsWith('.overlay.json')) return 'overlay'
+  if (/\.(flv|mp4|webm|mov)$/.test(lower)) return 'video'
+  return 'avatar'
+}
+
+function importStem(name: string) {
+  return name.replace(/\.overlay\.json$/i, '').replace(/\.[^.]+$/, '')
+}
+
 tabRoles.addEventListener('click', () => {
   showConfig('roles')
   showRoleOverview()
@@ -275,6 +531,13 @@ tabBasic.addEventListener('click', () => {
 tabLibrary.addEventListener('click', () => {
   showConfig('library')
   refreshLibrary().catch((reason) => showError(reason))
+})
+tabBurn.addEventListener('click', () => {
+  showConfig('burn')
+  refreshBurn().catch((reason) => showError(reason))
+  refreshBurnEnv().catch((reason) => showError(reason))
+  startBurnPoll()
+  startBurnEnvPoll()
 })
 tabTools.addEventListener('click', () => showConfig('tools'))
 tabProducts.addEventListener('click', () => {
@@ -511,17 +774,6 @@ const secretMask = document.querySelector<HTMLElement>('#secret-mask')!
 const officialKeyMask = document.querySelector<HTMLElement>('#official-key-mask')!
 const testKeyMask = document.querySelector<HTMLElement>('#test-key-mask')!
 const rtmpUrl = document.querySelector<HTMLElement>('#rtmp-url')!
-const liveStatus = document.querySelector<HTMLElement>('#live-status')!
-const start = document.querySelector<HTMLButtonElement>('#start')!
-const stop = document.querySelector<HTMLButtonElement>('#stop')!
-const controls = document.querySelector<HTMLFormElement>('#controls')!
-const controlFields = document.querySelector<HTMLFieldSetElement>('#control-fields')!
-const preview = document.querySelector<HTMLVideoElement>('#preview')!
-const previewSound = unlockLiveSound(preview, document)
-const liveDetail = document.querySelector<HTMLElement>('#live-detail')!
-let stopPreview: (() => void) | null = null
-const voicePreset = guhwooForm.voicePreset as HTMLSelectElement
-const voiceInput = guhwooForm.voice as HTMLInputElement
 
 function client() {
   return api('', () => sessionStorage.getItem('live.admin.session') || '')
@@ -653,13 +905,6 @@ async function enterAdmin() {
   }
 }
 
-function sceneLines(value: string) {
-  return value.split(/\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
-    const [id, image, ...rest] = line.split(/\s+/)
-    return { id, image, description: rest.join(' ') }
-  })
-}
-
 function showToast(message: string, ok = false) {
   toast.hidden = !message
   toast.classList.toggle('ok', ok)
@@ -700,15 +945,12 @@ function fillVoicePresets(select: HTMLSelectElement, voices: { id: string, name:
 }
 
 async function loadVoices() {
-  fillVoicePresets(voicePreset, [])
   fillVoicePresets(roleVoicePresetInput(), [])
   try {
     const body = await client().voices()
     const voices = body.voices || []
-    fillVoicePresets(voicePreset, voices)
     fillVoicePresets(roleVoicePresetInput(), voices)
   } catch {
-    fillVoicePresets(voicePreset, [])
     fillVoicePresets(roleVoicePresetInput(), [])
   }
   if (!editingRoleId) return
@@ -737,6 +979,7 @@ async function load() {
     virtualOnline: String(schedule.virtualOnline || 0),
   })
   ;(basicForm.elements.namedItem('saveVideo') as HTMLInputElement).checked = Boolean(schedule.saveVideo)
+  applyBurnSwitch(schedule)
   ;(basicForm.elements.namedItem('officialApiKey') as HTMLInputElement).value = ''
   ;(basicForm.elements.namedItem('testApiKey') as HTMLInputElement).value = ''
   showAccountKeys(keys)
@@ -750,30 +993,13 @@ async function load() {
   ;(funloomForm.appSecret as HTMLInputElement).value = ''
   secretMask.textContent = funloom.appSecretMask ? `已保存应用密钥 ${funloom.appSecretMask}` : '尚未保存应用密钥'
   fill(guhwooForm, {
-    hostName: guhwoo.hostName || '',
-    image: guhwoo.image || '',
-    description: guhwoo.description || '',
-    voice: guhwoo.voice || '',
-    voiceSource: guhwoo.voiceSource || 'platform',
-    persona: guhwoo.persona || '',
-    brain: guhwoo.brain || 'hosted',
-    aspectRatio: guhwoo.aspectRatio || 'auto',
     ingestHost: guhwoo.ingestHost || '',
     ingestPort: guhwoo.ingestPort ? String(guhwoo.ingestPort) : '1935',
-    maxDurationSeconds: guhwoo.maxDurationSeconds ? String(guhwoo.maxDurationSeconds) : '',
-    idleTimeoutSeconds: guhwoo.idleTimeoutSeconds ? String(guhwoo.idleTimeoutSeconds) : '',
-    idlePrompt: idleField(guhwoo),
-    startImage: guhwoo.startImage || '',
-    scenes: (guhwoo.scenes || []).map((scene: { id: string, image: string, description: string }) => `${scene.id} ${scene.image} ${scene.description}`).join('\n'),
-    extraRtmpUrls: (guhwoo.extraRtmpUrls || []).join('\n'),
   })
   rtmpUrl.textContent = guhwoo.rtmpUrl ? `Guhwoo 推流地址 ${guhwoo.rtmpUrl}` : '保存后生成推流地址。主机必须是公网地址，Guhwoo 不会推到本机回环地址。'
   await loadVoices()
 }
 
-voicePreset.addEventListener('change', () => {
-  if (voicePreset.value) voiceInput.value = voicePreset.value
-})
 roleVoicePresetInput().addEventListener('change', () => {
   if (roleVoicePresetInput().value) roleVoiceInput().value = roleVoicePresetInput().value
 })
@@ -804,10 +1030,12 @@ basicForm.addEventListener('submit', async (event) => {
       replayUrl: String(data.get('replayUrl') || ''),
       exitUrl: String(data.get('exitUrl') || ''),
       saveVideo: (basicForm.elements.namedItem('saveVideo') as HTMLInputElement).checked,
+      recordBurn: (basicForm.elements.namedItem('recordBurn') as HTMLInputElement).checked,
       slots: [],
       virtualOnline: Number(data.get('virtualOnline') || 0),
     })
     roomSchedule = saved
+    applyBurnSwitch(saved)
     paintRoomLive()
     const keys = await client().saveAccountKeys({
       apiKey: String(data.get('officialApiKey') || ''),
@@ -841,24 +1069,10 @@ funloomForm.addEventListener('submit', async (event) => {
   }
 })
 
-function rolePayload(data: FormData) {
+function ingestPayload(data: FormData) {
   return {
-    hostName: String(data.get('hostName') || ''),
-    image: String(data.get('image') || ''),
-    description: String(data.get('description') || ''),
-    voice: String(data.get('voice') || ''),
-    voiceSource: String(data.get('voiceSource') || 'platform'),
-    persona: String(data.get('persona') || ''),
-    brain: String(data.get('brain') || 'hosted'),
-    aspectRatio: String(data.get('aspectRatio') || 'auto'),
     ingestHost: String(data.get('ingestHost') || ''),
     ingestPort: String(data.get('ingestPort') || ''),
-    maxDurationSeconds: String(data.get('maxDurationSeconds') || ''),
-    idleTimeoutSeconds: String(data.get('idleTimeoutSeconds') || ''),
-    idlePrompt: String(data.get('idlePrompt') || ''),
-    startImage: String(data.get('startImage') || ''),
-    scenes: sceneLines(String(data.get('scenes') || '')),
-    extraRtmpUrls: String(data.get('extraRtmpUrls') || '').split(/\n/).map((line) => line.trim()).filter(Boolean),
   }
 }
 
@@ -1403,10 +1617,8 @@ guhwooForm.addEventListener('submit', async (event) => {
   event.preventDefault()
   const data = new FormData(guhwooForm)
   try {
-    const payload = rolePayload(data)
-    showRoleAccount(await client().saveGuhwoo(payload))
-    await loadRoles()
-    showNote('测试配置已保存')
+    showRoleAccount(await client().saveGuhwoo(ingestPayload(data)))
+    showNote('收流设置已保存')
   } catch (reason) {
     showError(reason)
   }
@@ -1513,11 +1725,6 @@ newRole.addEventListener('click', async () => {
   }
 })
 
-backRoles.addEventListener('click', () => {
-  showConfig('roles')
-  loadRoles().catch((reason) => showError(reason))
-})
-
 roleCards.addEventListener('click', async (event) => {
   const button = (event.target as HTMLElement).closest('button')
   if (!button?.dataset.id || !button.dataset.action) return
@@ -1551,137 +1758,19 @@ async function refreshLive() {
   const state = await client().liveAdmin().catch(() => fetch('/api/live').then((response) => response.json()))
   const publicLive = await fetch('/api/live').then((response) => response.json()).catch(() => ({}))
   liveHostName = state.hostName || publicLive.hostName || ''
-  const labels: Record<string, string> = { idle: '未开播', starting: '正在开播', live: '直播中', closing: '正在结束' }
   roomLiveStatus = state.status || 'idle'
-  roomLiveSource = state.source === 'tools' ? 'tools' : 'role'
+  roomLiveSource = 'role'
   roomLiveStages = Array.isArray(state.stages) ? state.stages : (Array.isArray(publicLive.stages) ? publicLive.stages : [])
   roomLiveStage = state.stage || publicLive.stage || roomLiveStages.at(-1)?.text || ''
   roomSchedule = await client().getSchedule().catch(() => roomSchedule)
   paintRoomLive()
-  if ((roomLiveStatus === 'starting' || roomLiveStatus === 'live') && roomLiveSource !== 'tools') {
+  if (roomLiveStatus === 'starting' || roomLiveStatus === 'live') {
     if (!roomStagePoll) pollRoomLiveStages().catch(() => {})
   } else if (roomActionPending !== 'start') {
     stopRoomLiveStagePoll()
   }
-  liveStatus.textContent = labels[state.status] || state.status
-  start.disabled = state.status === 'starting' || state.status === 'closing'
-  stop.disabled = state.status === 'idle'
-  controlFields.disabled = state.status !== 'live'
-  const lines = []
-  if (state.billedSeconds != null) lines.push(`已计费 ${state.billedSeconds} 秒`)
-  if (state.image) lines.push(`当前画面 ${state.image}`)
-  if (state.warning) lines.push(state.warning)
-  for (const item of state.rtmp || []) lines.push(`推流 ${item.host || ''} ${item.state || ''}${item.error ? ` ${item.error}` : ''}`)
-  liveDetail.textContent = lines.join(' · ')
-  if (state.status === 'live' && state.playbackUrl) {
-    if (preview.dataset.url !== state.playbackUrl) {
-      stopPreview?.()
-      preview.hidden = false
-      preview.dataset.url = state.playbackUrl
-      const playback = playPlatformStream(preview, state.playbackUrl, {
-        onPlaying() {
-          void openLiveSound(preview).then((opened: boolean) => {
-            if (opened) previewSound.disarm()
-            else previewSound.arm()
-          })
-        },
-      })
-      stopPreview = () => playback.stop()
-      if (!playback.supported) liveDetail.textContent = [liveDetail.textContent, '当前浏览器不能播放平台转发的直播流'].filter(Boolean).join(' · ')
-    }
-  } else if (preview.dataset.url) {
-    stopPreview?.()
-    stopPreview = null
-    preview.hidden = true
-    previewSound.disarm()
-    preview.muted = true
-    delete preview.dataset.url
-  }
   await refreshLibrary().catch(() => {})
 }
-
-start.addEventListener('click', async () => {
-  try {
-    if (!roomSchedule) roomSchedule = await client().getSchedule()
-    openConfigureDialog('tools', '')
-    showToast('')
-  } catch (reason) {
-    showError(reason)
-  }
-})
-
-stop.addEventListener('click', async () => {
-  try {
-    await client().stopLive()
-    showToast('')
-    await refreshLive()
-    window.setTimeout(() => { refreshLibrary().catch(() => {}) }, 1500)
-  } catch (reason) {
-    showError(reason)
-  }
-})
-
-async function sendControl(value: Record<string, unknown>) {
-  try {
-    await client().controlLive(value)
-    showNote('临场操作已发送')
-  } catch (reason) {
-    showError(reason)
-  }
-}
-
-controls.addEventListener('submit', async (event) => {
-  event.preventDefault()
-  const data = new FormData(controls)
-  const seconds = String(data.get('seconds') || '').trim()
-  const file = (controls.elements.namedItem('audioFile') as HTMLInputElement).files?.[0]
-  if (file && file.size > 1_000_000) {
-    showError(new Error('音频过大'))
-    return
-  }
-  const audioData = file ? await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result || ''))
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(file)
-  }) : ''
-  sendControl({
-    type: 'segment',
-    say: String(data.get('say') || ''),
-    prompt: String(data.get('prompt') || ''),
-    seconds: seconds.includes(',') ? seconds : (seconds ? Number(seconds) : ''),
-    endImage: String(data.get('endImage') || ''),
-    policy: String(data.get('policy') || 'append'),
-    audioUrl: String(data.get('audioUrl') || ''),
-    audioData,
-  })
-})
-
-document.querySelector<HTMLButtonElement>('#cut-image')!.addEventListener('click', () => {
-  sendControl({ type: 'image', image: String(new FormData(controls).get('image') || '') })
-})
-
-document.querySelector<HTMLButtonElement>('#add-image')!.addEventListener('click', () => {
-  const data = new FormData(controls)
-  sendControl({
-    type: 'image.add',
-    imageId: String(data.get('imageId') || ''),
-    image: String(data.get('sceneImage') || ''),
-    description: String(data.get('sceneDescription') || ''),
-  })
-})
-
-document.querySelector<HTMLButtonElement>('#update-persona')!.addEventListener('click', () => {
-  sendControl({ type: 'session.update', persona: String(new FormData(controls).get('nextPersona') || '') })
-})
-
-document.querySelector<HTMLButtonElement>('#cancel-live')!.addEventListener('click', () => {
-  sendControl({ type: 'cancel' })
-})
-
-document.querySelector<HTMLButtonElement>('#typing')!.addEventListener('click', () => {
-  sendControl({ type: 'typing' })
-})
 
 document.addEventListener('visibilitychange', () => syncRoleTestPresence())
 window.addEventListener('pagehide', () => syncRoleTestPresence())
@@ -1737,6 +1826,9 @@ type RoomSchedule = {
   replayUrl?: string
   exitUrl?: string
   saveVideo?: boolean
+  recordBurn?: boolean
+  recordBurnAllowed?: boolean
+  recordBurnLocked?: boolean
   slots?: { date: string, startTime: string, endTime: string }[]
   virtualOnline?: number
   timezone?: string
@@ -1860,7 +1952,7 @@ function shiftInput(value: string, minutes: number) {
 }
 
 function officialLive() {
-  return (roomLiveStatus === 'live' || roomLiveStatus === 'starting') && roomLiveSource !== 'tools'
+  return roomLiveStatus === 'live' || roomLiveStatus === 'starting'
 }
 
 function showRoomLiveProgress(state: { stage?: string, stages?: { text?: string }[] } = {}) {
@@ -1880,9 +1972,8 @@ function hideRoomLiveProgress() {
 }
 
 function paintRoomLiveProgress() {
-  const official = roomLiveSource !== 'tools'
-  const starting = official && (roomActionPending === 'start' || roomLiveStatus === 'starting')
-  const liveWithStages = official && roomLiveStatus === 'live' && roomLiveStages.length > 0
+  const starting = roomActionPending === 'start' || roomLiveStatus === 'starting'
+  const liveWithStages = roomLiveStatus === 'live' && roomLiveStages.length > 0
   if (starting || liveWithStages) {
     showRoomLiveProgress({
       stage: roomLiveStage || (starting ? '正在开播' : roomLiveStages.at(-1)?.text || ''),
@@ -1899,7 +1990,7 @@ async function pollRoomLiveStages() {
     const state = await client().liveAdmin().catch(() => fetch('/api/live').then((response) => response.json()).catch(() => null))
     if (!state) return
     roomLiveStatus = state.status || roomLiveStatus
-    if (state.source) roomLiveSource = state.source === 'tools' ? 'tools' : 'role'
+    roomLiveSource = 'role'
     roomLiveStages = Array.isArray(state.stages) ? state.stages : roomLiveStages
     roomLiveStage = state.stage || roomLiveStages.at(-1)?.text || roomLiveStage
     paintRoomLive()
@@ -1921,11 +2012,11 @@ function paintRoomLive() {
   const tempName = temp?.source === 'role' && temp.roleId ? roleName(temp.roleId) : ''
   const name = officialLive() ? (liveHostName || tempName || (plan ? roleName(plan.roleId) : (active?.name || ''))) : (plan ? roleName(plan.roleId) : (active?.name || ''))
   const onAir = officialLive()
-  const officialClosing = (roomLiveStatus === 'closing' && roomLiveSource !== 'tools') || roomActionPending === 'stop'
+  const officialClosing = roomLiveStatus === 'closing' || roomActionPending === 'stop'
   const showStop = onAir || roomActionPending === 'start'
   roomLive.classList.toggle('is-live', onAir)
   roomStart.textContent = officialClosing ? '关播中' : (showStop ? '立即停播' : '立即开播')
-  roomStart.disabled = officialClosing || (roomLiveStatus === 'starting' && roomLiveSource === 'tools')
+  roomStart.disabled = officialClosing
   if (roomActionPending === 'start') roomLiveTitle.textContent = '● 正在开播'
   else if (officialClosing) roomLiveTitle.textContent = '● 正在结束'
   else if (onAir && roomLiveStatus === 'live') roomLiveTitle.textContent = `● 直播中${name ? ` · ${name}` : ''}`

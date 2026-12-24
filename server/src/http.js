@@ -3,9 +3,9 @@ import http from 'node:http'
 import path from 'node:path'
 import { activeOverride, currentPlan, formatNextStart, isInsideSchedule, nextBroadcastStart, overrideConflicts, parseDateTime } from './broadcastSchedule.js'
 import { isAllowedOrigin } from './origins.js'
-import { burnAiMark } from './recordMp4.js'
-import { recordBurnEnabled } from './recordBurn.js'
+import { recordBurnAllowed, recordBurnEnabled } from './recordBurn.js'
 import { collectRecordPack, replaceBurnedMp4 } from './recordPack.js'
+import { avatarFileForAdmin, describeRecordExport, overlayFileForAdmin } from './recordExport.js'
 import { overlayPathFor, readOverlayTimeline } from './liveOverlayLog.js'
 import { createAdminSessions } from './adminSessions.js'
 import { loginIp } from './adminLoginLogs.js'
@@ -120,15 +120,13 @@ function clock(store) {
 }
 
 function liveHostName(store) {
-  const toolsLive = store.liveSource?.() === 'tools'
-  return (toolsLive ? store.loadToolsGuhwoo().hostName : store.publicGuhwoo().hostName) || ''
+  return store.publicGuhwoo().hostName || ''
 }
 
 function presentLive(store, room, catalog, now = clock(store)) {
   const schedule = store.loadSchedule()
   const aspect = store.publicGuhwoo().aspectRatio
   const next = nextBroadcastStart(schedule, now)
-  const toolsLive = store.liveSource?.() === 'tools'
   return {
     ...room.getState(),
     aspectRatio: aspect === '16:9' ? '16:9' : '9:16',
@@ -148,7 +146,7 @@ function roleNames(store) {
 async function startTempSource(store, room, override) {
   const status = room.getState().status
   if (status !== 'idle') await room.stop()
-  if (override.source === 'tools') return room.start(store.loadToolsGuhwoo())
+  if (override.source === 'tools') throw Object.assign(new Error('开播时间不正确'), { status: 400 })
   if (!store.activateRole(override.roleId)) throw Object.assign(new Error('请选择已发布角色'), { status: 400 })
   return room.start(store.loadOfficialGuhwoo())
 }
@@ -198,10 +196,13 @@ function presentSchedule(store, scheduler) {
     currentPlan: plan,
     nextStart: formatNextStart(nextBroadcastStart(saved, now), saved.timezone),
     lastError: scheduler?.lastError?.() || null,
+    recordBurn: saved.recordBurn === true,
+    recordBurnAllowed: recordBurnAllowed({ schedule: saved }),
+    recordBurnLocked: !recordBurnEnabled(),
   }
 }
 
-export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null, recordBurn = recordBurnEnabled(), avatarDir = '' }) {
+export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null, recordBurn = recordBurnEnabled(), avatarDir = '', burnQueue = null, burnEnv = null }) {
   const sessions = adminUsers ? createAdminSessions({ users: adminUsers }) : null
   function currentAdmin(req) {
     return sessions?.userFor(bearer(req)) || ''
@@ -494,7 +495,7 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
         return send(res, 200, presentLive(store, room, catalog))
       }
       if (req.method === 'GET' && url.pathname === '/api/admin/live') {
-        const source = store.liveSource?.() === 'tools' ? 'tools' : 'role'
+        const source = 'role'
         const state = await room.adminState()
         const snapshot = source === 'role' ? liveStatus?.read?.() : null
         if (snapshot && (state.status === 'starting' || state.status === 'live')) {
@@ -512,6 +513,79 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
       if (req.method === 'GET' && url.pathname === '/api/admin/funloom') return send(res, 200, store.adminFunloom())
       if (req.method === 'PUT' && url.pathname === '/api/admin/funloom') {
         return send(res, 200, store.saveFunloom(await readBody(req)))
+      }
+      function burnOpen() {
+        return recordBurn !== false && recordBurnAllowed({ schedule: store.loadSchedule() })
+      }
+      function requireBurn(res) {
+        if (!burnQueue) {
+          send(res, 404, { error: 'not found' })
+          return false
+        }
+        if (!burnOpen()) {
+          send(res, 403, { error: '烧录未开启' })
+          return false
+        }
+        return true
+      }
+      if (url.pathname === '/api/admin/burn' || url.pathname.startsWith('/api/admin/burn/')) {
+        if (!requireBurn(res)) return
+        if (req.method === 'GET' && url.pathname === '/api/admin/burn/env') {
+          if (!burnEnv) return send(res, 404, { error: 'not found' })
+          if (typeof burnEnv.refreshReady === 'function') await burnEnv.refreshReady()
+          return send(res, 200, burnEnv.snapshot())
+        }
+        if (req.method === 'POST' && url.pathname === '/api/admin/burn/env/setup') {
+          if (!burnEnv) return send(res, 404, { error: 'not found' })
+          burnEnv.start().catch(() => {})
+          return send(res, 200, burnEnv.snapshot())
+        }
+        if (req.method === 'GET' && url.pathname === '/api/admin/burn') return send(res, 200, burnQueue.snapshot())
+        if (req.method === 'POST' && url.pathname === '/api/admin/burn/start') {
+          burnQueue.start().catch(() => {})
+          return send(res, 200, burnQueue.snapshot())
+        }
+        if (req.method === 'POST' && url.pathname === '/api/admin/burn/pause') {
+          burnQueue.pause()
+          return send(res, 200, burnQueue.snapshot())
+        }
+        if (req.method === 'POST' && url.pathname === '/api/admin/burn/resume') {
+          burnQueue.resume()
+          return send(res, 200, burnQueue.snapshot())
+        }
+        if (req.method === 'POST' && url.pathname === '/api/admin/burn/import') {
+          if (!catalog) return send(res, 404, { error: 'not found' })
+          const rawName = typeof req.headers['x-filename'] === 'string' ? req.headers['x-filename'] : ''
+          const rawId = typeof req.headers['x-recording-id'] === 'string' ? req.headers['x-recording-id'] : ''
+          const kind = typeof req.headers['x-kind'] === 'string' ? req.headers['x-kind'] : ''
+          let filename = rawName
+          let recordingId = rawId
+          try { filename = decodeURIComponent(rawName) } catch { filename = rawName }
+          try { recordingId = decodeURIComponent(rawId) } catch { recordingId = rawId }
+          const bytes = await readRaw(req, 512 * 1024 * 1024, '视频需小于 512MB')
+          const stem = path.basename(recordingId || filename).replace(/\.[^.]+$/, '').replace(/\.overlay$/, '')
+          if (kind === 'avatar') {
+            const name = path.basename(filename)
+            if (!name || name.includes('..')) return send(res, 400, { error: '头像文件不正确' })
+            fs.mkdirSync(avatarDir, { recursive: true })
+            fs.writeFileSync(path.join(avatarDir, name), bytes)
+            return send(res, 200, { ok: true, name })
+          }
+          const listed = catalog.list()
+          const matched = listed.find((item) => path.basename(item.id).replace(/\.[^.]+$/, '') === stem)
+          if (kind === 'overlay') {
+            if (!matched) return send(res, 400, { error: `缺少 ${stem} 的视频`, missing: filename || `${stem}.overlay.json` })
+            const full = catalog.fileForAdmin(matched.id)
+            fs.writeFileSync(overlayPathFor(full), bytes)
+            return send(res, 200, { ok: true, id: matched.id })
+          }
+          if (kind !== 'video') return send(res, 400, { error: '导入类型不正确' })
+          const ext = path.extname(filename || recordingId).toLowerCase() || '.flv'
+          const id = recordingId.includes('/') ? recordingId : (matched?.id || `live/import/${stem}${ext}`)
+          catalog.importClip({ id, bytes })
+          return send(res, 200, { ok: true, id })
+        }
+        return send(res, 404, { error: 'not found' })
       }
       if (req.method === 'GET' && url.pathname === '/api/admin/recordings') {
         return send(res, 200, catalog?.library(libraryRoles(store)) || { groups: [] })
@@ -559,6 +633,41 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
           return send(res, error.status || 500, { error: error.message || '替换烧录回放失败' })
         }
       }
+      const recordingExport = '/api/admin/recordings/export/'
+      if (req.method === 'GET' && url.pathname.startsWith(recordingExport)) {
+        if (!catalog) return send(res, 404, { error: 'not found' })
+        const id = decodeURIComponent(url.pathname.slice(recordingExport.length))
+        if (!catalog.fileForAdmin(id)) return send(res, 404, { error: '没有这个录像' })
+        return send(res, 200, describeRecordExport({ catalog, avatarDir, id }))
+      }
+      const recordingOverlay = '/api/admin/recordings/overlay/'
+      if (req.method === 'GET' && url.pathname.startsWith(recordingOverlay)) {
+        const id = decodeURIComponent(url.pathname.slice(recordingOverlay.length))
+        const file = overlayFileForAdmin(catalog, id)
+        if (!file) return send(res, 404, { error: 'not found' })
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'content-disposition': `attachment; filename="${path.basename(file)}"`,
+          'cache-control': 'no-cache',
+        })
+        fs.createReadStream(file).pipe(res)
+        return
+      }
+      const recordingAvatar = '/api/admin/recordings/avatar/'
+      if (req.method === 'GET' && url.pathname.startsWith(recordingAvatar)) {
+        const name = decodeURIComponent(url.pathname.slice(recordingAvatar.length))
+        const file = avatarFileForAdmin(avatarDir, name)
+        if (!file) return send(res, 404, { error: 'not found' })
+        const ext = path.extname(file).toLowerCase()
+        const type = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : 'image/png'
+        res.writeHead(200, {
+          'content-type': type,
+          'content-disposition': `attachment; filename="${path.basename(file)}"`,
+          'cache-control': 'no-cache',
+        })
+        fs.createReadStream(file).pipe(res)
+        return
+      }
       const recordingFile = '/api/admin/recordings/file/'
       if (req.method === 'GET' && url.pathname.startsWith(recordingFile)) {
         const id = decodeURIComponent(url.pathname.slice(recordingFile.length))
@@ -584,6 +693,7 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
         }
         if (req.method === 'DELETE') {
           catalog.remove(id)
+          burnQueue?.drop?.(id)
           return send(res, 200, catalog.library(libraryRoles(store)))
         }
       }
@@ -610,19 +720,8 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
           const rawName = typeof req.headers['x-filename'] === 'string' ? req.headers['x-filename'] : ''
           let filename = rawName
           try { filename = decodeURIComponent(rawName) } catch { filename = rawName }
-          const bytes = await readRaw(req, 200 * 1024 * 1024)
-          const saved = catalog.upload(roleId, { filename, bytes })
-          if (saved?.id) {
-            const full = catalog.fileForAdmin(saved.id)
-            if (recordBurn && full && burnAiMark(full)) {
-              const mp4Id = saved.id.replace(/\.[^.]+$/, '.mp4')
-              if (mp4Id !== saved.id) {
-                catalog.replaceId(saved.id, mp4Id)
-                try { fs.rmSync(full, { force: true }) } catch { /* 原文件删不掉时清单仍指向已烧好的 mp4 */ }
-              }
-              catalog.setAiMark(mp4Id)
-            }
-          }
+          const bytes = await readRaw(req, 512 * 1024 * 1024, '视频需小于 512MB')
+          catalog.upload(roleId, { filename, bytes })
           return send(res, 200, { recordings: catalog.listRole(roleId) })
         }
       }

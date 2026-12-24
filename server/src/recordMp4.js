@@ -1,6 +1,7 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { overlayPathFor, readOverlayTimeline } from './liveOverlayLog.js'
@@ -67,38 +68,74 @@ function drawFilter() {
   return `drawtext=fontfile='${filterPath(font)}':text='AI生成':x=12:y=12:fontsize=28:fontcolor=white:shadowcolor=black@0.45:shadowx=1:shadowy=1`
 }
 
-function encodeMarkedMp4(source, dest, { overlayFile = '', mark = true } = {}) {
+export function burnTempDir(projectRoot) {
+  return path.join(projectRoot, 'data', 'burn-tmp')
+}
+
+let cachedEncoder = ''
+let currentEncode = null
+
+export function resetVideoEncoder() {
+  cachedEncoder = ''
+}
+
+export function videoEncoder() {
+  if (cachedEncoder) return cachedEncoder
   const ffmpeg = ffmpegPath()
+  if (!ffmpeg) {
+    cachedEncoder = 'libx264'
+    return cachedEncoder
+  }
+  const listed = spawnSync(ffmpeg, ['-hide_banner', '-encoders'], { encoding: 'utf8', windowsHide: true })
+  const text = `${listed.stdout || ''}\n${listed.stderr || ''}`
+  if (!/\bh264_nvenc\b/.test(text)) {
+    cachedEncoder = 'libx264'
+    return cachedEncoder
+  }
+  const probe = path.join(os.tmpdir(), `nvenc-probe-${process.pid}.mp4`)
+  const test = spawnSync(ffmpeg, [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', 'color=c=black:size=160x120:rate=10',
+    '-t', '1', '-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '23', '-pix_fmt', 'yuv420p',
+    probe,
+  ], { encoding: 'utf8', windowsHide: true })
+  cachedEncoder = test.status === 0 && looksLikeMp4(probe) ? 'h264_nvenc' : 'libx264'
+  try { fs.rmSync(probe, { force: true }) } catch { /* 探测文件可以下次覆盖 */ }
+  return cachedEncoder
+}
+
+function videoEncodeArgs() {
+  if (videoEncoder() === 'h264_nvenc') return ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '23', '-pix_fmt', 'yuv420p']
+  return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p']
+}
+
+function encodeArgs(source, dest, { overlayFile = '', mark = true, start = 0, duration = 0 } = {}) {
   const filter = mark ? drawFilter() : ''
-  if (!ffmpeg || (mark && !filter) || !fs.existsSync(source)) return false
-  if (overlayFile && !fs.existsSync(overlayFile)) return false
-  const temp = `${dest}.tmp.mp4`
-  try { fs.rmSync(temp, { force: true }) } catch { /* 上次留下的半成品可以覆盖 */ }
-  const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', source]
+  const args = ['-y', '-hide_banner', '-loglevel', 'error']
+  if (Number(start) > 0) args.push('-ss', String(start))
+  args.push('-i', source)
   if (overlayFile) args.push('-i', overlayFile)
+  if (Number(duration) > 0) args.push('-t', String(duration))
   if (overlayFile && filter) {
     args.push('-filter_complex', `[0:v][1:v]overlay=0:0:eof_action=repeat[base];[base]${filter}[v]`, '-map', '[v]', '-map', '0:a:0?')
   } else if (overlayFile) {
     args.push('-filter_complex', '[0:v][1:v]overlay=0:0:eof_action=repeat[v]', '-map', '[v]', '-map', '0:a:0?')
-  } else {
+  } else if (filter) {
     args.push('-map', '0:v:0', '-map', '0:a:0?', '-vf', filter)
+  } else {
+    args.push('-map', '0:v:0', '-map', '0:a:0?')
   }
-  args.push(
-    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
-    '-c:a', 'aac', '-movflags', '+faststart',
-    '-f', 'mp4', temp,
-  )
-  const result = spawnSync(ffmpeg, args, { encoding: 'utf8', windowsHide: true })
-  if (result.status !== 0 || !looksLikeMp4(temp)) {
-    try { fs.rmSync(temp, { force: true }) } catch { /* 失败时丢掉半成品 */ }
-    return false
-  }
+  args.push(...videoEncodeArgs(), '-c:a', 'aac', '-movflags', '+faststart', '-f', 'mp4', dest)
+  return args
+}
+
+function finishMp4(temp, dest, source) {
   try {
     if (fs.existsSync(dest) && path.resolve(dest) !== path.resolve(source)) fs.rmSync(dest)
     if (path.resolve(dest) === path.resolve(source)) {
       const swap = `${dest}.swap.mp4`
       fs.renameSync(temp, swap)
-      fs.rmSync(dest)
+      fs.rmSync(dest, { force: true })
       fs.renameSync(swap, dest)
     } else {
       fs.renameSync(temp, dest)
@@ -110,6 +147,82 @@ function encodeMarkedMp4(source, dest, { overlayFile = '', mark = true } = {}) {
   return true
 }
 
+function encodeMarkedMp4(source, dest, { overlayFile = '', mark = true } = {}) {
+  const ffmpeg = ffmpegPath()
+  const filter = mark ? drawFilter() : ''
+  if (!ffmpeg || (mark && !filter) || !fs.existsSync(source)) return false
+  if (overlayFile && !fs.existsSync(overlayFile)) return false
+  const temp = `${dest}.tmp.mp4`
+  try { fs.rmSync(temp, { force: true }) } catch { /* 上次留下的半成品可以覆盖 */ }
+  const result = spawnSync(ffmpeg, encodeArgs(source, temp, { overlayFile, mark }), { encoding: 'utf8', windowsHide: true })
+  if (result.status !== 0 || !looksLikeMp4(temp)) {
+    try { fs.rmSync(temp, { force: true }) } catch { /* 失败时丢掉半成品 */ }
+    return false
+  }
+  return finishMp4(temp, dest, source)
+}
+
+export function stopBurnEncode() {
+  if (!currentEncode) return
+  currentEncode.killedByPause = true
+  try { currentEncode.kill() } catch { /* 进程已经退出 */ }
+}
+
+export function encodeBurnSegment({ source, dest, start = 0, duration = 0, overlayFile = '', mark = true, tempDir = '' } = {}) {
+  const ffmpeg = ffmpegPath()
+  const filter = mark ? drawFilter() : ''
+  if (!ffmpeg || (mark && !filter) || !source || !dest || !fs.existsSync(source)) {
+    return Promise.resolve({ ok: false, killed: false })
+  }
+  if (overlayFile && !fs.existsSync(overlayFile)) return Promise.resolve({ ok: false, killed: false })
+  if (tempDir) fs.mkdirSync(tempDir, { recursive: true })
+  fs.mkdirSync(path.dirname(dest), { recursive: true })
+  const temp = `${dest}.tmp.mp4`
+  try { fs.rmSync(temp, { force: true }) } catch { /* 上次留下的半成品可以覆盖 */ }
+  return new Promise((resolve) => {
+    const child = spawn(ffmpeg, encodeArgs(source, temp, { overlayFile, mark, start, duration }), { windowsHide: true })
+    currentEncode = child
+    let killed = false
+    child.on('error', () => {
+      if (currentEncode === child) currentEncode = null
+      try { fs.rmSync(temp, { force: true }) } catch { /* 失败时丢掉半成品 */ }
+      resolve({ ok: false, killed })
+    })
+    child.on('close', (code, signal) => {
+      if (currentEncode === child) currentEncode = null
+      killed = killed || child.killedByPause === true || Boolean(signal)
+      if (killed || code !== 0 || !looksLikeMp4(temp)) {
+        try { fs.rmSync(temp, { force: true }) } catch { /* 失败时丢掉半成品 */ }
+        resolve({ ok: false, killed })
+        return
+      }
+      resolve({ ok: finishMp4(temp, dest, source), killed: false })
+    })
+  })
+}
+
+export function concatBurnSegments({ parts, dest } = {}) {
+  const ffmpeg = ffmpegPath()
+  const files = Array.isArray(parts) ? parts.filter((file) => file && fs.existsSync(file)) : []
+  if (!ffmpeg || !dest || !files.length) return false
+  const list = `${dest}.concat.txt`
+  const body = files.map((file) => `file '${path.resolve(file).replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n') + '\n'
+  fs.writeFileSync(list, body)
+  const temp = `${dest}.tmp.mp4`
+  try { fs.rmSync(temp, { force: true }) } catch { /* 上次留下的半成品可以覆盖 */ }
+  const result = spawnSync(ffmpeg, [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-f', 'concat', '-safe', '0', '-i', list,
+    '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', temp,
+  ], { encoding: 'utf8', windowsHide: true })
+  try { fs.rmSync(list, { force: true }) } catch { /* 列表文件可以下次覆盖 */ }
+  if (result.status !== 0 || !looksLikeMp4(temp)) {
+    try { fs.rmSync(temp, { force: true }) } catch { /* 失败时丢掉半成品 */ }
+    return false
+  }
+  return finishMp4(temp, dest, dest)
+}
+
 function sidecarState(videoPath) {
   const sidecar = overlayPathFor(videoPath)
   if (!fs.existsSync(sidecar)) return { kind: 'none' }
@@ -118,13 +231,13 @@ function sidecarState(videoPath) {
   return { kind: 'ok', timeline }
 }
 
-async function encodeWithOptionalOverlay(source, dest, { avatarDir = '', mark = true } = {}) {
+async function encodeWithOptionalOverlay(source, dest, { avatarDir = '', mark = true, tempDir = '' } = {}) {
   const sidecar = sidecarState(source)
   if (sidecar.kind === 'none') return encodeMarkedMp4(source, dest, { mark })
   if (sidecar.kind === 'bad') return false
   const overlayFile = `${dest}.overlay.mov`
   try {
-    const built = await buildOverlayMovie({ videoPath: source, timeline: sidecar.timeline, dest: overlayFile, avatarDir })
+    const built = await buildOverlayMovie({ videoPath: source, timeline: sidecar.timeline, dest: overlayFile, avatarDir, tempDir })
     if (!built) return false
     return encodeMarkedMp4(source, dest, { overlayFile, mark })
   } finally {

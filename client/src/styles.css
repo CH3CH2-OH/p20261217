@@ -124,6 +124,7 @@ body.admin .role-editor,
 body.admin .room-board,
 body.admin .product-board,
 body.admin .replay-library,
+body.admin .burn-board,
 body.admin .report-board {
   flex: 1;
   width: 100%;
@@ -154,6 +155,8 @@ body.admin .report-board {
 .role-board #new-role,
 .role-actions button,
 .library-actions button,
+.burn-actions button,
+.burn-toolbar button,
 .product-board #save-products {
   background: #5544c8;
   border-radius: 8px;
@@ -675,6 +678,59 @@ button.replay-thumb {
 .library-actions button {
   padding: 6px 10px;
   white-space: nowrap;
+}
+.burn-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+#burn-env {
+  margin: 0 0 12px;
+}
+.burn-import {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #20243a;
+}
+.burn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.burn-card {
+  background: white;
+  border-radius: 16px;
+  padding: 16px 18px;
+  box-shadow: 0 8px 24px rgba(32, 36, 58, 0.06);
+}
+.burn-card h3 {
+  margin: 0 0 8px;
+  color: #20243a;
+  font-size: 16px;
+}
+.burn-card p {
+  margin: 0 0 8px;
+  color: #7a7e94;
+  font-size: 13px;
+}
+.burn-progress {
+  height: 8px;
+  background: #eceef6;
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 8px 0 12px;
+}
+.burn-progress span {
+  display: block;
+  height: 100%;
+  background: #5544c8;
+}
+.burn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 #replay-list {
   display: grid;

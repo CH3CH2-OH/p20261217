@@ -10,6 +10,7 @@ import { createApp, listen } from '../src/http.js'
 import { attachHub, audienceSnapshot, visibleDanmaku } from '../src/hub.js'
 import { createLiveStatus } from '../src/liveStatus.js'
 import { createRecordingCatalog } from '../src/recordingCatalog.js'
+import { createRecordBurnQueue } from '../src/recordBurnQueue.js'
 import { adminLogin, adminUsersFor } from './adminAuth.js'
 
 async function start(viewer = () => null, extra = {}) {
@@ -489,7 +490,7 @@ test('temporary live preview reports conflicts and start can interrupt', async (
   const preview = await fetch(base + '/api/admin/temp-live/preview', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00' }),
+    body: JSON.stringify({ source: 'role', roleId: roleA, startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00' }),
   })
   assert.equal(preview.status, 200)
   assert.equal((await preview.json()).conflicts[0].planId, 'hosta')
@@ -498,20 +499,20 @@ test('temporary live preview reports conflicts and start can interrupt', async (
   const blocked = await fetch(base + '/api/admin/temp-live', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00' }),
+    body: JSON.stringify({ source: 'role', roleId: roleA, startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00' }),
   })
   assert.equal(blocked.status, 409)
   assert.equal((await blocked.json()).error, '排期冲突')
   const started = await fetch(base + '/api/admin/temp-live', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00', confirmConflicts: true }),
+    body: JSON.stringify({ source: 'role', roleId: roleA, startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00', confirmConflicts: true }),
   })
   assert.equal(started.status, 200)
-  assert.equal(store.loadSchedule().tempLive.source, 'tools')
+  assert.equal(store.loadSchedule().tempLive.source, 'role')
   assert.equal(room.getState().status, 'live')
   const live = await (await fetch(base + '/api/live')).json()
-  assert.equal(live.hostName, store.loadToolsGuhwoo().hostName)
+  assert.equal(live.hostName, '主播A')
 })
 
 test('temporary live for a role opens that role image and faces', async () => {
@@ -649,7 +650,7 @@ test('starting a new live does not replay the previous danmaku', async () => {
   late.close()
 })
 
-test('admin live reports tools test separately from official live', async () => {
+test('admin live rejects tools test and still starts official live', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({
     dataDir: path.join(root, 'data'),
@@ -675,11 +676,8 @@ test('admin live reports tools test separately from official live', async () => 
     headers,
     body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
   })
-  assert.equal(started.status, 200)
-  const live = await (await fetch(base + '/api/admin/live', { headers })).json()
-  assert.equal(live.status, 'live')
-  assert.equal(live.source, 'tools')
-  await fetch(base + '/api/live', { method: 'DELETE', headers })
+  assert.equal(started.status, 400)
+  assert.equal((await started.json()).error, '开播时间不正确')
   const official = await fetch(base + '/api/admin/temp-live', {
     method: 'POST',
     headers,
@@ -1363,7 +1361,7 @@ test('official live snapshot is cleared when the room starts closing', () => {
   assert.match(index, /event\.status === 'closing' \|\| event\.status === 'idle'/)
 })
 
-test('tools live does not write the official status snapshot', async () => {
+test('rejected tools live does not write the official status snapshot', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const dataDir = path.join(root, 'data')
   const store = createConfigStore({
@@ -1401,7 +1399,7 @@ test('tools live does not write the official status snapshot', async () => {
       headers,
       body: JSON.stringify({ source: 'tools', startAt: '2026-12-21T13:43', endAt: '2026-12-21T14:43' }),
     })
-    assert.equal(started.status, 200)
+    assert.equal(started.status, 400)
     assert.equal(fs.existsSync(path.join(dataDir, 'liveStatus.json')), false)
   } finally {
     await fetch(base + '/api/live', { method: 'DELETE', headers }).catch(() => {})
@@ -1525,4 +1523,114 @@ test('pending recordings require admin and stay hidden from public replay after 
     method: 'PUT', headers, body: JSON.stringify({ shown: true }),
   })
   assert.equal(shown.status, 200)
+})
+
+test('library export lists files and downloads the timeline', async () => {
+  const { base, headers, roleId } = await startWithRecordings()
+  const flvId = `roles/${roleId}/1700000000000.flv`
+  const denied = await fetch(base + '/api/admin/recordings/export/' + encodeURIComponent(flvId))
+  assert.equal(denied.status, 401)
+  const listed = await fetch(base + '/api/admin/recordings/export/' + encodeURIComponent(flvId), { headers })
+  assert.equal(listed.status, 200)
+  const body = await listed.json()
+  assert.equal(body.overlay, true)
+  assert.equal(body.files.some((item) => item.name === '1700000000000.flv'), true)
+  assert.equal(body.files.some((item) => item.name === '1700000000000.overlay.json'), true)
+  const overlay = await fetch(base + '/api/admin/recordings/overlay/' + encodeURIComponent(flvId), { headers })
+  assert.equal(overlay.status, 200)
+  assert.match(await overlay.text(), /startedAt/)
+})
+
+async function startWithBurn({ recordBurn = true, enabled = false, burnEnv = null } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-http-burn-'))
+  const recordDir = path.join(root, 'recordings')
+  const avatarDir = path.join(root, 'avatars')
+  fs.mkdirSync(recordDir, { recursive: true })
+  fs.mkdirSync(avatarDir, { recursive: true })
+  const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  if (enabled) store.saveSchedule({ ...store.loadSchedule(), recordBurn: true })
+  const burnQueue = createRecordBurnQueue({
+    file: path.join(root, 'queue.json'),
+    catalog,
+    recordDir,
+    avatarDir,
+    tempDir: path.join(root, 'burn-tmp'),
+    allowed: () => recordBurn && store.loadSchedule().recordBurn === true,
+    burnClip: async () => ({ ok: true }),
+  })
+  const room = createLiveRoom({
+    openSession: async () => ({
+      sessionId: 'sess_1', ready: async () => {}, userText: async () => {}, subscribe: () => () => {}, close: async () => {},
+    }),
+  })
+  const server = createApp({
+    store, adminToken: 'secret', allowedOrigins: ['http://localhost:5173'], room, voices: async () => [],
+    adminUsers: adminUsersFor(root), catalog, avatarDir, recordBurn, burnQueue, burnEnv,
+  })
+  const base = await listen(server)
+  const { headers } = await adminLogin(base)
+  return { base, headers, catalog, recordDir }
+}
+
+test('burn routes stay closed when local burn is off', async () => {
+  const { base, headers } = await startWithBurn({ recordBurn: false, enabled: true })
+  const denied = await fetch(base + '/api/admin/burn', { headers })
+  assert.equal(denied.status, 403)
+})
+
+test('burn env routes stay closed when local burn is off', async () => {
+  const { base, headers } = await startWithBurn({ recordBurn: false, enabled: true })
+  const denied = await fetch(base + '/api/admin/burn/env', { headers })
+  assert.equal(denied.status, 403)
+  const setup = await fetch(base + '/api/admin/burn/env/setup', { method: 'POST', headers })
+  assert.equal(setup.status, 403)
+})
+
+test('burn env can be read and setup started when local burn is on', async () => {
+  let started = 0
+  const burnEnv = {
+    snapshot: () => ({ ready: true, installing: false, step: 'encoder', encoder: 'h264_nvenc', error: '', message: '烧录环境已就绪', reboot: false }),
+    start: async () => {
+      started += 1
+      return { ready: true, installing: false, step: 'encoder', encoder: 'h264_nvenc', error: '', message: '烧录环境已就绪', reboot: false }
+    },
+  }
+  const { base, headers } = await startWithBurn({ recordBurn: true, enabled: true, burnEnv })
+  const listed = await fetch(base + '/api/admin/burn/env', { headers })
+  assert.equal(listed.status, 200)
+  assert.equal((await listed.json()).encoder, 'h264_nvenc')
+  const setup = await fetch(base + '/api/admin/burn/env/setup', { method: 'POST', headers })
+  assert.equal(setup.status, 200)
+  assert.equal(started, 1)
+})
+
+test('burn import writes the video and rejects a timeline without it', async () => {
+  const { base, headers, catalog } = await startWithBurn({ recordBurn: true, enabled: true })
+  const missing = await fetch(base + '/api/admin/burn/import', {
+    method: 'POST',
+    headers: { ...headers, 'x-filename': '1700000000000.overlay.json', 'x-recording-id': '1700000000000', 'x-kind': 'overlay' },
+    body: Buffer.from('{"startedAt":1,"events":[]}'),
+  })
+  assert.equal(missing.status, 400)
+  assert.match((await missing.json()).error, /1700000000000/)
+  const video = await fetch(base + '/api/admin/burn/import', {
+    method: 'POST',
+    headers: { ...headers, 'x-filename': '1700000000000.flv', 'x-recording-id': '1700000000000', 'x-kind': 'video' },
+    body: Buffer.from('flv-bytes'),
+  })
+  assert.equal(video.status, 200)
+  assert.equal(catalog.fileForAdmin('live/import/1700000000000.flv') !== null, true)
+  const overlay = await fetch(base + '/api/admin/burn/import', {
+    method: 'POST',
+    headers: { ...headers, 'x-filename': '1700000000000.overlay.json', 'x-recording-id': '1700000000000', 'x-kind': 'overlay' },
+    body: Buffer.from('{"startedAt":1,"events":[]}'),
+  })
+  assert.equal(overlay.status, 200)
+  const listed = await fetch(base + '/api/admin/burn', { headers })
+  assert.equal(listed.status, 200)
+  const body = await listed.json()
+  assert.equal(body.items[0].id, 'live/import/1700000000000.flv')
+  assert.deepEqual(body.items[0].layers, ['AI生成', '主播回复', '公屏', 'SC弹幕'])
 })

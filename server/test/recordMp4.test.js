@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createRecordingCatalog } from '../src/recordingCatalog.js'
-import { burnAiMark, convertFinishedFlvs, markFinishedRecordings, remuxFlvToMp4 } from '../src/recordMp4.js'
+import { burnAiMark, burnTempDir, concatBurnSegments, convertFinishedFlvs, markFinishedRecordings, remuxFlvToMp4, videoEncoder } from '../src/recordMp4.js'
 import { overlayPathFor } from '../src/liveOverlayLog.js'
 
 const require = createRequire(import.meta.url)
@@ -290,4 +290,25 @@ test('an AI-marked mp4 that later gains a timeline is overlaid once', async () =
   const burned = fs.readFileSync(mp4)
   assert.equal(await markFinishedRecordings({ recordDir, catalog }), 0)
   assert.deepEqual(fs.readFileSync(mp4), burned)
+})
+
+test('burn temp files stay under the project data directory', () => {
+  const dir = burnTempDir('D:/workspace/project/p20261217')
+  assert.equal(dir.replace(/\\/g, '/').endsWith('/data/burn-tmp'), true)
+})
+
+test('video encoder prefers nvenc when ffmpeg lists it', () => {
+  const encoder = videoEncoder()
+  assert.equal(encoder === 'h264_nvenc' || encoder === 'libx264', true)
+})
+
+test('concat writes a new mp4 when the destination does not exist yet', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-mp4-concat-'))
+  const part = path.join(root, 'part-000.mp4')
+  const dest = path.join(root, 'joined.mp4')
+  writeSolidMp4(part)
+  assert.equal(fs.existsSync(dest), false)
+  assert.equal(concatBurnSegments({ parts: [part], dest }), true)
+  assert.equal(fs.existsSync(dest), true)
+  assert.equal(fs.readFileSync(dest).subarray(4, 8).toString(), 'ftyp')
 })

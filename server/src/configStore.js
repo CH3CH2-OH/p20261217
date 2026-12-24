@@ -247,7 +247,7 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
   const rolesFile = path.join(dataDir, 'roles.json')
   const scheduleFile = path.join(dataDir, 'schedule.json')
   const broadcastFile = path.join(dataDir, 'broadcasts.json')
-  const emptySchedule = { enabled: false, startTime: '09:00', endTime: '22:00', replayUrl: '', exitUrl: '', saveVideo: false, slots: [], virtualOnline: 0, timezone: 'Asia/Shanghai', plans: [], pausedUntil: null, manualHold: false, tempLive: null, skipMarks: [] }
+  const emptySchedule = { enabled: false, startTime: '09:00', endTime: '22:00', replayUrl: '', exitUrl: '', saveVideo: false, recordBurn: false, slots: [], virtualOnline: 0, timezone: 'Asia/Shanghai', plans: [], pausedUntil: null, manualHold: false, tempLive: null, skipMarks: [] }
   let openBroadcast = null
   const emptyFunloom = { appId: '', apiBaseUrl: '', frontendBaseUrl: '', hostOrigin: '', appSecret: '' }
   const emptyTms = { enabled: false, secretId: '', secretKey: '', bizType: '', region: 'ap-guangzhou' }
@@ -651,83 +651,30 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
       }
     },
     adminGuhwoo() {
-      const value = loadToolsGuhwoo()
-      const configured = guhwooReady(value)
+      const account = loadAccount()
+      const ingestHost = account.ingestHost || ''
+      const ingestPort = account.ingestPort || 1935
+      const streamKey = account.streamKey || ''
+      const configured = Boolean(validIngestHost(ingestHost) && streamKey)
       return {
         configured,
-        hostName: value.hostName || '',
-        image: configured ? value.image : null,
-        description: configured ? value.description : null,
-        voice: configured ? value.voice : null,
-        persona: configured ? value.persona : null,
-        aspectRatio: configured ? value.aspectRatio : null,
-        brain: configured ? value.brain : null,
-        maxDurationSeconds: configured ? value.maxDurationSeconds : null,
-        idleTimeoutSeconds: configured ? value.idleTimeoutSeconds : null,
-        idlePrompt: configured ? value.idlePrompt : null,
-        idleActions: configured ? value.idleActions : [],
-        voiceSource: configured ? value.voiceSource : null,
-        startImage: configured ? value.startImage : null,
-        scenes: configured ? value.scenes : [],
-        apiKeyMask: maskApiKey(value.apiKey),
-        ingestHost: value.ingestHost || '',
-        ingestPort: value.ingestPort || 1935,
-        rtmpUrl: configured ? buildRtmpUrl(value.ingestHost, value.streamKey, value.ingestPort || 1935) : null,
-        extraRtmpUrls: value.extraRtmpUrls || [],
+        ingestHost,
+        ingestPort,
+        rtmpUrl: configured ? buildRtmpUrl(ingestHost, streamKey, ingestPort) : null,
       }
     },
     saveGuhwoo(input) {
-      const existing = loadToolsGuhwoo()
-      const aspectRatio = text(input?.aspectRatio) || 'auto'
-      const brain = text(input?.brain) || 'hosted'
-      const scenes = normalizeScenes(input?.scenes)
-      const startImage = text(input?.startImage)
-      const extraRtmpUrls = normalizeRtmpUrls(input?.extraRtmpUrls)
-      const idle = normalizeIdle(input?.idlePrompt)
-      const voiceSource = text(input?.voiceSource) || 'platform'
-      const value = {
-        apiKey: existing.apiKey,
-        hostName: text(input?.hostName),
-        image: text(input?.image),
-        description: text(input?.description),
-        voice: text(input?.voice),
-        persona: text(input?.persona),
-        aspectRatio,
-        brain,
-        maxDurationSeconds: optionalSeconds(input?.maxDurationSeconds, 'maxDurationSeconds'),
-        idleTimeoutSeconds: optionalSeconds(input?.idleTimeoutSeconds, 'idleTimeoutSeconds'),
-        idlePrompt: idle.idlePrompt,
-        idleActions: idle.idleActions,
-        voiceSource,
-        startImage,
-        scenes,
-        extraRtmpUrls,
-        ingestHost: text(input?.ingestHost),
-        ingestPort: input && Object.prototype.hasOwnProperty.call(input, 'ingestPort')
-          ? ingestPortValue(input.ingestPort, existing.ingestPort || 1935)
-          : (existing.ingestPort || 1935),
-        streamKey: existing.streamKey || randomBytes(9).toString('hex'),
-      }
-      if (codePoints(value.hostName) > 32) throw new Error('hostName')
-      if (!value.apiKey) throw new Error('apiKey')
-      if (!validIngestHost(value.ingestHost)) throw new Error('ingestHost')
-      if (!httpsUrl(value.image)) throw new Error('image')
-      if (codePoints(value.description) < 1 || codePoints(value.description) > 300) throw new Error('description')
-      if (codePoints(value.voice) < 1 || codePoints(value.voice) > 200) throw new Error('voice')
-      if (!['hosted', 'none'].includes(value.brain)) throw new Error('brain')
-      if (value.brain !== 'none' && (codePoints(value.persona) < 1 || codePoints(value.persona) > 500)) throw new Error('persona')
-      if (codePoints(value.persona) > 500) throw new Error('persona')
-      if (!['auto', '9:16', '16:9'].includes(value.aspectRatio)) throw new Error('aspectRatio')
-      if (!['platform', 'client'].includes(value.voiceSource)) throw new Error('voiceSource')
-      if (value.startImage && value.startImage !== 'character' && !value.scenes.some((scene) => scene.id === value.startImage)) throw new Error('startImage')
-      writeJsonAtomic(toolsFile, { ...characterOf(value), extraRtmpUrls: value.extraRtmpUrls })
+      const existing = loadAccount()
+      const ingestHost = text(input?.ingestHost)
+      const ingestPort = input && Object.prototype.hasOwnProperty.call(input, 'ingestPort')
+        ? ingestPortValue(input.ingestPort, existing.ingestPort || 1935)
+        : (existing.ingestPort || 1935)
+      if (!validIngestHost(ingestHost)) throw new Error('ingestHost')
       writeAccount({
-        ...loadAccount(),
-        apiKey: value.apiKey,
-        ingestHost: value.ingestHost,
-        ingestPort: value.ingestPort,
-        streamKey: value.streamKey,
-        extraRtmpUrls: loadAccount().extraRtmpUrls || [],
+        ...existing,
+        ingestHost,
+        ingestPort,
+        streamKey: existing.streamKey || randomBytes(9).toString('hex'),
       })
       return this.adminGuhwoo()
     },
@@ -925,9 +872,10 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
       const timezone = validTimeZone(text(value.timezone)) ? text(value.timezone) : emptySchedule.timezone
       const plans = readPublishedPlans(value.plans, ensureCatalog())
       const pausedUntil = Number.isFinite(Date.parse(value.pausedUntil)) ? new Date(value.pausedUntil).toISOString() : null
-      const tempLive = value.tempLive && typeof value.tempLive === 'object' ? value.tempLive : null
+      const storedTemp = value.tempLive && typeof value.tempLive === 'object' ? value.tempLive : null
+      const tempLive = storedTemp?.source === 'tools' ? null : storedTemp
       const skipMarks = Array.isArray(value.skipMarks) ? value.skipMarks.filter((mark) => mark?.planId && mark?.date) : []
-      return { enabled: value.enabled === true, startTime, endTime, replayUrl, exitUrl, saveVideo: value.saveVideo === true, slots, virtualOnline, timezone, plans, pausedUntil, manualHold: value.manualHold === true, tempLive, skipMarks }
+      return { enabled: value.enabled === true, startTime, endTime, replayUrl, exitUrl, saveVideo: value.saveVideo === true, recordBurn: value.recordBurn === true, slots, virtualOnline, timezone, plans, pausedUntil, manualHold: value.manualHold === true, tempLive, skipMarks }
     },
     saveSchedule(input) {
       const existing = this.loadSchedule()
@@ -972,7 +920,7 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
         if (override) tempLive = { ...override, stopped: true }
         pausedUntil = planWindowEnd(currentPlan({ plans, timezone, skipMarks }, current), current, timezone)?.toISOString() || null
       }
-      const value = { enabled: input?.enabled === true, startTime, endTime, replayUrl, exitUrl, saveVideo: input?.saveVideo === true, slots, virtualOnline, timezone, plans, pausedUntil, manualHold, tempLive, skipMarks }
+      const value = { enabled: input?.enabled === true, startTime, endTime, replayUrl, exitUrl, saveVideo: input?.saveVideo === true, recordBurn: input?.recordBurn === undefined ? existing.recordBurn === true : input.recordBurn === true, slots, virtualOnline, timezone, plans, pausedUntil, manualHold, tempLive, skipMarks }
       writeJsonAtomic(scheduleFile, value)
       return value
     },
@@ -982,7 +930,7 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
     },
     saveTempLive(input) {
       const existing = this.loadSchedule()
-      const source = input?.source === 'tools' ? 'tools' : input?.source === 'role' ? 'role' : ''
+      const source = input?.source === 'role' ? 'role' : ''
       const startAt = text(input?.startAt)
       const endAt = text(input?.endAt)
       const start = parseDateTime(startAt)
@@ -994,12 +942,8 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
       if (startAt < currentKey) throw new Error('开始时间不能早于现在')
       if (endAt <= startAt) throw new Error('结束时间须晚于开始')
       const roleId = text(input?.roleId)
-      if (source === 'role') {
-        const role = readCatalog().roles.find((item) => item.id === roleId)
-        if (!role || role.published !== true) throw new Error('请选择已发布角色')
-      } else if (!guhwooReady(loadToolsGuhwoo())) {
-        throw new Error('请先在管理后台完成 Guhwoo 配置')
-      }
+      const role = readCatalog().roles.find((item) => item.id === roleId)
+      if (!role || role.published !== true) throw new Error('请选择已发布角色')
       const names = Object.fromEntries(readCatalog().roles.map((role) => [role.id, role.hostName || '未命名']))
       const conflicts = overrideConflicts(existing.plans, startAt, endAt, zone, names)
       if (conflicts.length && input?.confirmConflicts !== true) {
@@ -1011,12 +955,11 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
           skipMarks.push({ planId: conflict.planId, date: conflict.date })
         }
       }
-      const tempLive = { source, roleId: source === 'role' ? roleId : '', startAt, endAt, stopped: false }
+      const tempLive = { source: 'role', roleId, startAt, endAt, stopped: false }
       return this.saveSchedule({ ...existing, tempLive, skipMarks, manualHold: false, pausedUntil: null })
     },
     liveSource() {
-      const schedule = this.loadSchedule()
-      return activeOverride(schedule, now())?.source === 'tools' ? 'tools' : 'role'
+      return 'role'
     },
     liveFaceRules() {
       const catalog = persistCharacterFaces(ensureCatalog())

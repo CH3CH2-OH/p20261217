@@ -78,8 +78,8 @@ test('guhwoo admin response never contains the full key', async () => {
     }),
   })
   const body = await saved.json()
-  assert.equal(body.hostName, 'Aster')
-  assert.equal(body.apiKeyMask, '••••cret')
+  assert.equal(body.ingestHost, '203.0.113.10')
+  assert.match(body.rtmpUrl, /^rtmp:\/\/203\.0\.113\.10:1935\/live\//)
   assert.equal(JSON.stringify(body).includes('gw_live_secret'), false)
   const pub = await (await fetch(base + '/api/guhwoo')).json()
   assert.equal(pub.configured, false)

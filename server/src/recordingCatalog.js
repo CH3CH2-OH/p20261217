@@ -386,10 +386,31 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       saved.overlays.add(id)
       saveChoices(saved.shown, saved.titles, saved.marked, saved.overlays)
     },
+    importClip({ id, bytes }) {
+      const full = resolveSafe(id)
+      if (!full) throw httpError(400, '录像编号不正确')
+      if (!Buffer.isBuffer(bytes) || !bytes.length) throw httpError(400, '缺少视频文件')
+      if (bytes.length > 512 * 1024 * 1024) throw httpError(400, '视频需小于 512MB')
+      fs.mkdirSync(path.dirname(full), { recursive: true })
+      fs.writeFileSync(full, bytes)
+      const parts = roleParts(id)
+      if (parts) {
+        const items = readRoleIndex(parts.roleId)
+        items[parts.name] = {
+          ...(items[parts.name] || {}),
+          title: items[parts.name]?.title || '',
+          shown: items[parts.name]?.shown === true,
+          source: items[parts.name]?.source === 'upload' ? 'upload' : 'record',
+          startedAt: items[parts.name]?.startedAt || new Date().toISOString(),
+        }
+        writeRoleIndex(parts.roleId, items)
+      }
+      return this.list().find((item) => item.id === id) || { id }
+    },
     upload(roleId, { filename, bytes }) {
       const ext = path.extname(String(filename || '')).slice(1).toLowerCase()
       if (!['mp4', 'webm', 'flv', 'mov'].includes(ext)) throw httpError(400, '只接受 mp4、webm、flv、mov')
-      if (!Buffer.isBuffer(bytes) || bytes.length > 200 * 1024 * 1024) throw httpError(400, '视频需小于 200MB')
+      if (!Buffer.isBuffer(bytes) || bytes.length > 512 * 1024 * 1024) throw httpError(400, '视频需小于 512MB')
       if (!roleId || roleId.includes('..') || roleId.includes('/') || roleId.includes('\\')) throw httpError(400, '角色不正确')
       const name = `${Date.now()}.${ext}`
       const dir = path.join(root, 'roles', roleId)
@@ -398,7 +419,9 @@ export function createRecordingCatalog({ recordDir, choicesFile }) {
       const items = readRoleIndex(roleId)
       items[name] = { title: '', shown: false, source: 'upload', startedAt: new Date().toISOString() }
       writeRoleIndex(roleId, items)
-      return this.listRole(roleId).find((item) => item.id === `roles/${roleId}/${name}`)
+      const id = `roles/${roleId}/${name}`
+      if (ext === 'mp4') this.setAiMark(id)
+      return this.listRole(roleId).find((item) => item.id === id)
     },
     archiveFinished({ streamKey, roleId, since }) {
       const dir = path.join(root, 'live', String(streamKey || ''))

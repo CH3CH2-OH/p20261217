@@ -74,6 +74,19 @@ test('tms save uses the admin bearer token', async () => {
   assert.match(calls[1][3], /live_chat/)
 })
 
+test('burn env setup posts to the admin burn env route', async () => {
+  const calls = []
+  const client = api('http://localhost:3000', () => 'secret', async (url, options) => {
+    calls.push([url, options.method])
+    return { ok: true, json: async () => ({ ready: true }) }
+  })
+  await client.getBurnEnv()
+  await client.setupBurnEnv()
+  assert.equal(calls[0][0], 'http://localhost:3000/api/admin/burn/env')
+  assert.equal(calls[1][0], 'http://localhost:3000/api/admin/burn/env/setup')
+  assert.equal(calls[1][1], 'POST')
+})
+
 test('save sends the bearer token and surfaces the field error', async () => {
   const calls = []
   const client = api('http://localhost:3000', () => 'secret', async (url, options) => {

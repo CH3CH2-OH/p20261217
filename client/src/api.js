@@ -20,6 +20,23 @@ export function api(base, tokenReader, fetchImpl = fetch) {
   }
   return {
     recordings: () => request('/api/admin/recordings'),
+    exportRecording: (id) => request(`/api/admin/recordings/export/${encodeURIComponent(id)}`),
+    getBurn: () => request('/api/admin/burn'),
+    getBurnEnv: () => request('/api/admin/burn/env'),
+    setupBurnEnv: () => request('/api/admin/burn/env/setup', { method: 'POST' }),
+    startBurn: () => request('/api/admin/burn/start', { method: 'POST' }),
+    pauseBurn: () => request('/api/admin/burn/pause', { method: 'POST' }),
+    resumeBurn: () => request('/api/admin/burn/resume', { method: 'POST' }),
+    importBurnFile: (file, recordingId, kind) => request('/api/admin/burn/import', {
+      method: 'POST',
+      headers: {
+        'content-type': file.type || 'application/octet-stream',
+        'x-filename': encodeURIComponent(file.name),
+        'x-recording-id': encodeURIComponent(recordingId),
+        'x-kind': kind,
+      },
+      body: file,
+    }),
     showRecording: (id, shown) => request(`/api/admin/recordings/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ shown }) }),
     setRecordingTitle: (id, title) => request(`/api/admin/recordings/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ title }) }),
     deleteRecording: (id) => request(`/api/admin/recordings/${encodeURIComponent(id)}`, { method: 'DELETE' }),

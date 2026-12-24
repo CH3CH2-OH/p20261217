@@ -235,6 +235,17 @@ test('archive leaves earlier live files uncategorized', () => {
   assert.equal(old.shown, true)
 })
 
+test('uploaded mp4 is treated as burned', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
+  const recordDir = path.join(root, 'recordings')
+  fs.mkdirSync(path.join(recordDir, 'roles', 'roleA'), { recursive: true })
+  const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'choices.json') })
+  const saved = catalog.upload('roleA', { filename: 'burned.mp4', bytes: Buffer.from('....ftypisom') })
+  assert.equal(catalog.hasAiMark(saved.id), true)
+  assert.equal(catalog.isBurned(saved.id), true)
+  assert.equal(catalog.publicReplays('roleA').length, 0)
+})
+
 test('manual upload lands in the role folder and stays hidden', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-rec-'))
   const recordDir = path.join(root, 'recordings')
@@ -245,7 +256,7 @@ test('manual upload lands in the role folder and stays hidden', () => {
   assert.match(saved.id, /^roles\/roleA\/\d+\.mp4$/)
   assert.equal(catalog.publicReplays('roleA').length, 0)
   assert.throws(() => catalog.upload('roleA', { filename: 'note.txt', bytes: Buffer.from('x') }), /mp4/)
-  assert.throws(() => catalog.upload('roleA', { filename: 'big.mp4', bytes: Buffer.alloc(200 * 1024 * 1024 + 1) }), /200MB/)
+  assert.throws(() => catalog.upload('roleA', { filename: 'big.mp4', bytes: Buffer.alloc(512 * 1024 * 1024 + 1) }), /512MB/)
 })
 
 test('mp4 recordings report duration from the file', () => {

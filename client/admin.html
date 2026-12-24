@@ -20,6 +20,7 @@
         <button type="button" id="tab-room" role="tab" aria-selected="false" aria-controls="panel-room">直播间设置</button>
         <button type="button" id="tab-basic" role="tab" aria-selected="false" aria-controls="panel-basic">基础</button>
         <button type="button" id="tab-library" role="tab" aria-selected="false" aria-controls="panel-library">回放库</button>
+        <button type="button" id="tab-burn" role="tab" aria-selected="false" aria-controls="panel-burn" hidden>烧录</button>
         <button type="button" id="tab-tools" role="tab" aria-selected="false" aria-controls="panel-tools">Tools</button>
         <button type="button" id="tab-products" role="tab" aria-selected="false" aria-controls="panel-products">道具</button>
         <button type="button" id="tab-reports" role="tab" aria-selected="false" aria-controls="panel-reports">举报审核</button>
@@ -326,6 +327,9 @@
         <label>开启保存视频 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">只用于立即开播和临时开播。打开后会把 Guhwoo 推来的画面和声音存成文件。排期开播是否录制，在每条排期里单独设置。关闭后不录这些立即或临时场次；如果这场已经在录，会立刻停止。文件只留在这台服务器上。</span></span>
           <input name="saveVideo" type="checkbox" />
         </label>
+        <label>开启烧录 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">只在本地烧录环境生效。打开后显示烧录页。正式服始终关闭。</span></span>
+          <input name="recordBurn" type="checkbox" />
+        </label>
         <p class="mask" id="official-key-mask">尚未保存正式 key</p>
         <label>Guhwoo 正式 key <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">正式开播、排期开播和 Tools 测试使用这把密钥。已保存时留空表示不修改。</span></span> <input name="officialApiKey" type="password" autocomplete="off" placeholder="已保存时留空表示不修改" /></label>
         <p class="mask" id="test-key-mask">尚未保存测试 key</p>
@@ -353,11 +357,24 @@
           <div id="library-groups"></div>
         </section>
       </div>
+      <div id="panel-burn" role="tabpanel" hidden>
+        <section class="replay-library burn-board">
+          <div class="role-head">
+            <h2>烧录</h2>
+            <div class="burn-toolbar">
+              <label class="burn-import">导入 <input id="burn-import" type="file" multiple /></label>
+              <button type="button" id="burn-setup">安装烧录环境</button>
+              <button type="button" id="burn-start">开始</button>
+              <button type="button" id="burn-pause">暂停</button>
+              <button type="button" id="burn-resume">恢复</button>
+            </div>
+          </div>
+          <p class="mask" id="burn-env"></p>
+          <p class="mask" id="burn-empty">还没有回放</p>
+          <div id="burn-list"></div>
+        </section>
+      </div>
       <div id="panel-tools" role="tabpanel" hidden>
-        <div class="tabs subtabs" role="tablist">
-          <button type="button" id="tab-dev" role="tab" aria-selected="true" aria-controls="panel-dev">开发</button>
-        </div>
-        <div id="panel-dev" role="tabpanel">
       <form id="funloom">
         <h2>Funloom 登录</h2>
         <label>应用 ID <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">Funloom 应用编号，保存后观众登录会用到。</span></span> <input name="appId" required /></label>
@@ -369,101 +386,16 @@
         <button type="submit">保存登录参数</button>
       </form>
       <form id="guhwoo">
-        <h2>Guhwoo</h2>
-        <label>主播名称 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">只用于 Tools 测试开播。32 字以内，留空则测试页显示「主播」。不会改任何角色卡。</span></span> <input name="hostName" maxlength="32" placeholder="例如 Aster" /></label>
-        <label>形象图片 URL <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">角色开场画面，必须是 https 图片。保存后由服务器上传给 Guhwoo。</span></span> <input name="image" required /></label>
-        <label>外貌描述 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">画面上的人长什么样，用来保持外形一致。建议英文，300 字以内。</span></span> <textarea name="description" required></textarea></label>
-        <label>声音 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">可选预设，或写一句声音描述，200 字以内。中文直播请写中文描述，不要用英文预设。</span></span>
-          <select name="voicePreset"></select>
-          <input name="voice" required placeholder="预设或一句声音描述" />
-        </label>
-        <label>声音来源 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">平台生成声音时，Guhwoo 会把画面推到本平台。自己的声音只用于对口型，不会推流，也不能切换场景。</span></span>
-          <select name="voiceSource">
-            <option value="platform">Guhwoo 生成声音，并推流到本平台</option>
-            <option value="client">自己的声音对口型。不会推流，场景切换也不可用</option>
-          </select>
-        </label>
-        <label>人设 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">角色是谁、用什么口气说话。大脑为 hosted 时必填，500 字以内。none 时可以留空。</span></span> <textarea name="persona" placeholder="大脑为 hosted 时必填"></textarea></label>
-        <label>大脑 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">hosted：角色按人设回答观众。none：每句台词由下面的临场操作发送。</span></span>
-          <select name="brain">
-            <option value="hosted">hosted，角色自己回答</option>
-            <option value="none">none，台词由平台提供</option>
-          </select>
-        </label>
-        <label>画幅 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">auto 跟随开场图片。竖屏选 9:16，横屏选 16:9。</span></span>
-          <select name="aspectRatio">
-            <option value="auto">auto</option>
-            <option value="9:16">9:16</option>
-            <option value="16:9">16:9</option>
-          </select>
-        </label>
+        <h2>收流</h2>
         <label>收流主机 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">Guhwoo 能访问的公网主机名或 IP。不能填 127.0.0.1 或内网地址。</span></span>
           <input name="ingestHost" required placeholder="Guhwoo 能访问的公网主机名或 IP" />
         </label>
         <label>收流端口 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">Guhwoo 推流使用的公网端口。本机收流仍是 1935。如果走 cpolar 这类隧道，这里填当前公网端口，隧道端口变化后要一起改。</span></span>
           <input name="ingestPort" inputmode="numeric" required placeholder="例如 10206" />
         </label>
-        <label>最长直播秒数 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">到这个秒数自动结束并停止计费。留空则用 Guhwoo 套餐的默认上限。</span></span> <input name="maxDurationSeconds" inputmode="numeric" placeholder="留空使用 Guhwoo 默认" /></label>
-        <label>无人发言结束秒数 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">这段时间没有任何消息就结束直播。留空则用 Guhwoo 默认。</span></span> <input name="idleTimeoutSeconds" inputmode="numeric" placeholder="留空使用 Guhwoo 默认" /></label>
-        <label>空闲动作 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">没有台词时角色做什么。一行一条。多条时写成「动作 | 权重」，例如 看镜头 | 2。</span></span> <textarea name="idlePrompt" placeholder="一行一个动作。多条时用「动作 | 权重」，例如 看镜头 | 2"></textarea></label>
-        <label>场景图 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">角色可以走到的其他画面。每行：编号、https 图片、说明。编号用英文字母开头，最多 19 个，说明 120 字以内。</span></span> <textarea name="scenes" placeholder="每行：编号 图片URL 说明"></textarea></label>
-        <label>开场画面 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">留空使用角色图。也可以填写上面某个场景编号。</span></span> <input name="startImage" placeholder="留空使用角色图，或填写场景编号" /></label>
-        <label>额外推流地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">除本平台收流地址外，再推到别的平台。每行一个 rtmp:// 或 rtmps://，最多 4 个。</span></span> <textarea name="extraRtmpUrls" placeholder="每行一个 rtmp:// 或 rtmps:// 地址，最多 4 个"></textarea></label>
         <p class="mask" id="rtmp-url"></p>
-        <div class="row">
-          <button type="submit">保存测试配置</button>
-          <button type="button" id="back-roles">返回角色总览</button>
-        </div>
+        <button type="submit">保存收流设置</button>
       </form>
-      <section class="card">
-        <h2>开播</h2>
-        <p id="live-status">未连接</p>
-        <div class="stage">
-          <video id="preview" autoplay muted playsinline hidden></video>
-        </div>
-        <p id="live-detail"></p>
-        <p>按脚本渲染成片尚未开放。</p>
-        <div class="row">
-          <button id="start" type="button">开播</button>
-          <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">用当前已保存的配置创建 Guhwoo 会话。从这一刻开始计费，直到停播。</span></span>
-          <button id="stop" type="button">停播</button>
-          <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">结束当前会话并停止计费。只关闭页面不会停止计费。</span></span>
-        </div>
-        <form id="controls">
-        <fieldset id="control-fields" disabled>
-          <legend>临场操作</legend>
-          <p>只有直播中可以发送。</p>
-          <label>台词 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">这一句要角色说出的话，400 字以内。发送后才会进入直播。</span></span> <textarea name="say"></textarea></label>
-          <label>动作和镜头 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">动作、镜头和气氛。多个镜头用 [SHOT_SEP] 分开，英文效果更好，每段 5000 字以内。</span></span> <textarea name="prompt" placeholder="多个镜头用 [SHOT_SEP] 分开"></textarea></label>
-          <label>时长秒数 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">一个秒数，或与镜头一一对应的逗号分隔秒数，如 5,4。每段 1 到 120 秒。留空则按台词长度。</span></span> <input name="seconds" inputmode="numeric" placeholder="一个秒数，或多镜头用逗号，如 5,4" /></label>
-          <label>自己的音频地址 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">仅在声音来源选自己的声音时使用。填 https 的 wav 或 mp3，最长约 60 秒。填了音频就不再使用动作和结束场景。</span></span> <input name="audioUrl" placeholder="https:// 的 wav 或 mp3，最多 60 秒" /></label>
-          <label>或上传音频 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">不填地址时，上传本机 wav 或 mp3。文件需小于 1MB。</span></span> <input name="audioFile" type="file" accept="audio/wav,audio/mpeg,audio/mp3" /></label>
-          <label>结束场景 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">这句结束后角色走到的场景编号。留空则停在当前画面。</span></span> <input name="endImage" placeholder="留空不切换" /></label>
-          <label>方式 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">接在后面会排队播放。打断当前会停掉还没播出的内容，立刻插入这一句。</span></span>
-            <select name="policy">
-              <option value="append">接在后面</option>
-              <option value="interrupt">打断当前</option>
-            </select>
-          </label>
-          <button type="submit">发送台词</button>
-          <label>切到场景 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">立刻切到已保存的场景编号。会停掉正在播和排队的内容。</span></span> <input name="image" placeholder="场景编号" /></label>
-          <button type="button" id="cut-image">切换画面</button>
-          <label>新场景编号 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">直播中临时增加的场景编号。英文字母开头，不能使用 character。</span></span> <input name="imageId" /></label>
-          <label>新场景图片 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">这张新场景的 https 图片地址。</span></span> <input name="sceneImage" placeholder="https://..." /></label>
-          <label>新场景说明 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">描述这个场景，120 字以内。</span></span> <input name="sceneDescription" /></label>
-          <button type="button" id="add-image">加入场景</button>
-          <label>新人设 <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">立刻替换托管大脑正在使用的人设，500 字以内。只在大脑为 hosted 时影响回答。</span></span> <textarea name="nextPersona"></textarea></label>
-          <button type="button" id="update-persona">更换人设</button>
-          <div class="row">
-            <button type="button" id="cancel-live">打断</button>
-            <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">停掉正在播出的内容和已经排队、还没播出的内容。</span></span>
-            <button type="button" id="typing">观众正在输入</button>
-            <span class="hint" tabindex="0">?<span class="hint-text" role="tooltip">告诉 Guhwoo 有观众正在打字，下一次回答会更快开始。</span></span>
-          </div>
-        </fieldset>
-        </form>
-      </section>
-        </div>
       </div>
       <div id="panel-products" role="tabpanel" hidden>
         <section class="product-board">

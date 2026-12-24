@@ -57,7 +57,9 @@ function packOne({ recordDir, catalog, avatarDir, id }) {
 
 export function collectRecordPack({ recordDir, catalog, avatarDir = '', id = '' } = {}) {
   const pending = catalog.pendingBurns()
-  const ids = id ? pending.filter((item) => item.id === id).map((item) => item.id) : pending.map((item) => item.id)
+  const ids = id
+    ? (catalog.fileForAdmin(id) ? [id] : [])
+    : pending.map((item) => item.id)
   if (id && ids.length === 0) {
     return { id, files: [], missing: [id] }
   }

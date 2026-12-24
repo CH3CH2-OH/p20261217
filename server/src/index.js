@@ -13,8 +13,10 @@ import { createAvatarStore } from './avatarStore.js'
 import { createFunloomShop } from './funloomShop.js'
 import { activeOverride, createBroadcastScheduler, currentPlan } from './broadcastSchedule.js'
 import { createRecordingCatalog } from './recordingCatalog.js'
-import { convertFinishedFlvs, markFinishedRecordings } from './recordMp4.js'
-import { recordBurnEnabled } from './recordBurn.js'
+import { recordBurnAllowed, recordBurnEnabled } from './recordBurn.js'
+import { createRecordBurnQueue } from './recordBurnQueue.js'
+import { createBurnEnv } from './burnEnv.js'
+import { burnTempDir } from './recordMp4.js'
 import { createLiveOverlayLog } from './liveOverlayLog.js'
 import { createLiveOverlayCapture } from './liveOverlayCapture.js'
 import { closeQueuedSessions, unlockLiveSessions } from './liveSessions.js'
@@ -43,14 +45,19 @@ const recordDir = path.join(root, 'data', 'recordings')
 const catalog = createRecordingCatalog({ recordDir, choicesFile: path.join(root, 'data', 'recordingChoices.json') })
 const liveStatus = createLiveStatus({ dataDir: path.join(root, 'data') })
 const avatarsDir = path.join(root, 'data', 'avatars')
-if (recordBurnEnabled()) {
-  await convertFinishedFlvs({ recordDir, catalog, avatarDir: avatarsDir })
-  await markFinishedRecordings({ recordDir, catalog, avatarDir: avatarsDir })
-}
+const burnQueue = createRecordBurnQueue({
+  file: path.join(root, 'data', 'recordBurnQueue.json'),
+  catalog,
+  recordDir,
+  avatarDir: avatarsDir,
+  tempDir: burnTempDir(root),
+  allowed: () => recordBurnAllowed({ schedule: store.loadSchedule() }),
+})
+const burnEnv = createBurnEnv({ projectRoot: root })
 const overlayLog = createLiveOverlayLog({ recordDir })
 const overlayCapture = createLiveOverlayCapture({ log: overlayLog })
 function shouldCaptureOverlay() {
-  return store.liveSource() !== 'tools' && shouldSaveLive({
+  return shouldSaveLive({
     schedule: store.loadSchedule(),
     liveSource: store.liveSource(),
     now: new Date(),
@@ -83,11 +90,8 @@ const room = createLiveRoom({
   onRead: (line) => billing.read(line),
   onReturn: (line) => { Promise.resolve(billing.ret(line)).catch(() => {}) },
   openSession: (config) => {
-    const tools = store.liveSource() === 'tools'
-    const liveScenes = tools
-      ? { scenes: config.scenes || [], startImage: config.startImage || '' }
-      : store.prepareLiveScenes()
-    if (!tools && config.gender !== '男' && config.gender !== '女') {
+    const liveScenes = store.prepareLiveScenes()
+    if (config.gender !== '男' && config.gender !== '女') {
       throw Object.assign(new Error('请选择性别'), { status: 400 })
     }
     return gateway.openSession({
@@ -97,8 +101,8 @@ const room = createLiveRoom({
       rtmpUrl: buildRtmpUrl(config.ingestHost, config.streamKey, Number(config.ingestPort) || rtmpPort),
     })
   },
-  hostName: () => (store.liveSource() === 'tools' ? store.loadToolsGuhwoo().hostName : store.publicGuhwoo().hostName),
-  faceRules: () => (store.liveSource() === 'tools' ? null : store.liveFaceRules()),
+  hostName: () => store.publicGuhwoo().hostName,
+  faceRules: () => store.liveFaceRules(),
 })
 let roleTestHostName = ''
 const roleTest = createLiveRoom({
@@ -151,7 +155,7 @@ const scheduler = createBroadcastScheduler({
     const schedule = store.loadSchedule()
     if (schedule.manualHold) store.saveSchedule({ ...schedule, manualHold: false })
     const override = activeOverride(schedule, new Date())
-    if (override?.source === 'tools') return room.start(store.loadToolsGuhwoo())
+    if (override?.source === 'tools') throw new Error('开播时间不正确')
     if (override?.source === 'role' && !store.activateRole(override.roleId)) throw new Error('请选择已发布角色')
     const plan = currentPlan(schedule, new Date())
     if (!override && plan?.roleId && !store.activateRole(plan.roleId)) throw new Error('请选择已发布角色')
@@ -166,17 +170,15 @@ room.subscribe((event) => {
   overlayCapture.onRoomEvent(event)
   if (event.type === 'session.closed') store.holdLiveAfterLimit(event.reason)
   if (event.type !== 'live.state') return
-  if (store.liveSource() !== 'tools') {
-    if (event.status === 'starting' || event.status === 'live') {
-      liveStatus.save({
-        status: event.status,
-        hostName: store.publicGuhwoo().hostName || '',
-        stage: event.stage || '',
-        stages: event.stages || [],
-      })
-    } else if (event.status === 'closing' || event.status === 'idle') {
-      liveStatus.clear()
-    }
+  if (event.status === 'starting' || event.status === 'live') {
+    liveStatus.save({
+      status: event.status,
+      hostName: store.publicGuhwoo().hostName || '',
+      stage: event.stage || '',
+      stages: event.stages || [],
+    })
+  } else if (event.status === 'closing' || event.status === 'idle') {
+    liveStatus.clear()
   }
   if (event.status === 'live' && !broadcastOpen) {
     broadcastOpen = true
@@ -194,13 +196,8 @@ room.subscribe((event) => {
     store.finishBroadcast(new Date(), sessionStats())
     resetSessionStats()
     const streamKey = store.loadGuhwoo().streamKey
-    const roleId = store.liveSource() === 'tools' ? '' : store.activeRoleId()
+    const roleId = store.activeRoleId()
     catalog.archiveFinished({ streamKey, roleId, since: broadcastStartedAt })
-    if (recordBurnEnabled()) {
-      void convertFinishedFlvs({ recordDir, catalog, avatarDir: avatarsDir }).then(() => (
-        markFinishedRecordings({ recordDir, catalog, avatarDir: avatarsDir })
-      ))
-    }
     broadcastStartedAt = 0
   }
 })
@@ -234,6 +231,8 @@ const server = createApp({
   catalog,
   recordBurn: recordBurnEnabled(),
   avatarDir: avatarsDir,
+  burnQueue,
+  burnEnv,
   reports,
   mutes,
   danmakuPrefs,

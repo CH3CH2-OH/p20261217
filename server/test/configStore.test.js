@@ -53,7 +53,7 @@ test('funloom validation names the bad field', () => {
   assert.throws(() => store.saveFunloom({ appId: 'a', appSecret: 's', apiBaseUrl: 'http://a', frontendBaseUrl: 'http://b', hostOrigin: 'http://h/path' }), /hostOrigin/)
 })
 
-test('guhwoo save masks the key and an empty key keeps the old one', () => {
+test('guhwoo save keeps the stream key and only updates ingest', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
   store.saveAccountKeys({ apiKey: 'gw_live_secret' })
@@ -66,8 +66,8 @@ test('guhwoo save masks the key and an empty key keeps the old one', () => {
     aspectRatio: '9:16',
     ingestHost: '203.0.113.10',
   })
-  assert.equal(store.adminGuhwoo().apiKeyMask, '••••cret')
   assert.equal(store.adminGuhwoo().configured, true)
+  assert.equal(store.adminGuhwoo().ingestHost, '203.0.113.10')
   assert.equal(store.publicGuhwoo().configured, false)
   assert.equal('apiKey' in store.publicGuhwoo(), false)
   assert.equal(JSON.stringify(store.publicGuhwoo()).includes('rtmp://'), false)
@@ -80,13 +80,12 @@ test('guhwoo save masks the key and an empty key keeps the old one', () => {
     voice: '温柔女声',
     persona: '主持',
     ingestHost: '203.0.113.10',
+    ingestPort: 11913,
   })
-  assert.equal(store.loadToolsGuhwoo().streamKey, streamKey)
-  assert.equal(store.loadToolsGuhwoo().apiKey, 'gw_live_secret')
-  assert.equal(store.loadToolsGuhwoo().image, 'https://example.com/b.png')
-  assert.equal(store.loadToolsGuhwoo().aspectRatio, 'auto')
-  assert.equal(store.loadToolsGuhwoo().brain, 'hosted')
-  assert.equal('language' in store.loadToolsGuhwoo(), false)
+  assert.equal(store.loadGuhwoo().streamKey, streamKey)
+  assert.equal(store.loadGuhwoo().apiKey, 'gw_live_secret')
+  assert.equal(store.adminGuhwoo().ingestPort, 11913)
+  assert.match(store.adminGuhwoo().rtmpUrl, /^rtmp:\/\/203\.0\.113\.10:11913\/live\//)
   assert.equal(store.publicGuhwoo().hostName, '')
   store.saveGuhwoo({
     apiKey: '',
@@ -97,14 +96,12 @@ test('guhwoo save masks the key and an empty key keeps the old one', () => {
     persona: '主持',
     ingestHost: '203.0.113.10',
   })
-  assert.equal(store.adminGuhwoo().hostName, 'Aster')
+  assert.equal(store.adminGuhwoo().ingestHost, '203.0.113.10')
   assert.equal(store.publicGuhwoo().hostName, '')
-  assert.throws(() => store.saveGuhwoo({
-    apiKey: '', image: 'https://example.com/b.png', description: '外貌', voice: '温柔女声', persona: '主持', ingestHost: '203.0.113.10', hostName: '名'.repeat(33),
-  }), /hostName/)
+  assert.throws(() => store.saveGuhwoo({ ingestHost: '' }), /ingestHost/)
 })
 
-test('guhwoo session settings are saved and extra push urls stay off the public view', () => {
+test('guhwoo ingest save ignores character fields and extra push urls', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
   store.saveAccountKeys({ apiKey: 'gw_live_secret' })
@@ -124,39 +121,12 @@ test('guhwoo session settings are saved and extra push urls stay off the public 
     scenes: [{ id: 'sofa', image: 'https://example.com/sofa.jpg', description: '一角有落地灯的沙发' }],
     extraRtmpUrls: ['rtmps://live.example.com/app/key'],
   })
-  const saved = store.loadToolsGuhwoo()
-  assert.equal(saved.brain, 'none')
-  assert.equal('language' in saved, false)
-  assert.equal(saved.maxDurationSeconds, 1800)
-  assert.equal(saved.idleTimeoutSeconds, 300)
-  assert.equal(saved.startImage, 'sofa')
-  assert.deepEqual(saved.scenes, [{ id: 'sofa', image: 'https://example.com/sofa.jpg', description: '一角有落地灯的沙发' }])
-  assert.deepEqual(saved.extraRtmpUrls, ['rtmps://live.example.com/app/key'])
+  assert.equal(store.adminGuhwoo().ingestHost, '203.0.113.10')
+  assert.equal('brain' in store.adminGuhwoo(), false)
+  assert.equal('extraRtmpUrls' in store.adminGuhwoo(), false)
   assert.equal(JSON.stringify(store.publicGuhwoo()).includes('live.example.com'), false)
-  assert.equal(store.adminGuhwoo().extraRtmpUrls[0], 'rtmps://live.example.com/app/key')
-  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
-  store.saveGuhwoo({
-    apiKey: 'gw_live_secret',
-    image: 'https://example.com/a.png',
-    description: '外貌',
-    voice: '温柔女声',
-    persona: '',
-    brain: 'none',
-    ingestHost: '203.0.113.10',
-    voiceSource: 'client',
-    idlePrompt: '看镜头 | 2\n整理头发 | 1',
-  })
-  assert.equal(store.loadToolsGuhwoo().voiceSource, 'client')
-  assert.deepEqual(store.loadToolsGuhwoo().idleActions, [
-    { prompt: '看镜头', weight: 2 },
-    { prompt: '整理头发', weight: 1 },
-  ])
-  assert.throws(() => store.saveGuhwoo({
-    apiKey: 'gw_live_secret', image: 'https://example.com/a.png', description: '外貌', voice: '温柔女声', persona: '主持', ingestHost: '203.0.113.10', brain: 'other',
-  }), /brain/)
-  assert.throws(() => store.saveGuhwoo({
-    apiKey: 'gw_live_secret', image: 'https://example.com/a.png', description: '外貌', voice: '温柔女声', persona: '主持', ingestHost: '203.0.113.10', extraRtmpUrls: ['rtmp://a.example/a', 'rtmp://b.example/b', 'rtmp://c.example/c', 'rtmp://d.example/d', 'rtmp://e.example/e'],
-  }), /extraRtmpUrls/)
+  assert.deepEqual(store.loadGuhwoo().extraRtmpUrls || [], [])
+  assert.throws(() => store.saveGuhwoo({ ingestHost: '' }), /ingestHost/)
 })
 
 test('roles overview lists cards and the active role is what goes on air', () => {
@@ -368,7 +338,6 @@ test('live scenes come from later faces and ignore tools scenes', () => {
     startImage: '',
   })
   assert.equal(store.loadOfficialGuhwoo().image, 'data:image/jpeg;base64,YQ==')
-  assert.deepEqual(store.loadToolsGuhwoo().scenes.map((scene) => scene.id), ['sofa'])
   assert.throws(() => store.saveRole(roleId, {
     gender: '女', published: true,
     active: true,
@@ -439,7 +408,7 @@ test('live scenes refuse more than 19 pictured faces', () => {
   assert.equal(store.roleTestConfig(roleId).scenes.length, 19)
 })
 
-test('saving tools guhwoo does not change the active role or official live config', () => {
+test('saving ingest settings does not change the active role or official live config', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
   store.saveAccountKeys({ apiKey: 'gw_live_secret' })
@@ -475,9 +444,8 @@ test('saving tools guhwoo does not change the active role or official live confi
   assert.equal(store.roleDetail(roleId).image, 'https://example.com/role.png')
   assert.equal(store.loadOfficialGuhwoo().hostName, '豆包')
   assert.equal(store.loadOfficialGuhwoo().image, 'https://example.com/role.png')
-  assert.equal(store.loadToolsGuhwoo().hostName, 'ToolsHost2')
-  assert.equal(store.loadToolsGuhwoo().image, 'https://example.com/tools2.png')
-  assert.equal(store.loadToolsGuhwoo().apiKey, 'gw_live_secret')
+  assert.equal(store.adminGuhwoo().ingestHost, '203.0.113.10')
+  assert.equal(store.loadGuhwoo().apiKey, 'gw_live_secret')
   assert.equal(store.publicGuhwoo().hostName, '豆包')
 })
 
@@ -509,6 +477,28 @@ test('saving a temporary live marks overlapped plans for that date only', () => 
   })
   assert.equal(saved.tempLive.roleId, roleC)
   assert.deepEqual(saved.skipMarks, [{ planId: 'hosta', date: '2026-12-21' }])
+  assert.throws(
+    () => store.saveTempLive({ source: 'tools', startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00' }),
+    /开播时间不正确/,
+  )
+})
+
+test('leftover tools temp live is ignored', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const dataDir = path.join(root, 'data')
+  const store = createConfigStore({
+    dataDir,
+    projectRoot: root,
+    now: () => new Date('2026-12-21T01:00:00Z'),
+  })
+  fs.mkdirSync(dataDir, { recursive: true })
+  fs.writeFileSync(path.join(dataDir, 'schedule.json'), JSON.stringify({
+    enabled: false,
+    timezone: 'Asia/Shanghai',
+    tempLive: { source: 'tools', roleId: '', startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00', stopped: false },
+  }))
+  assert.equal(store.loadSchedule().tempLive, null)
+  assert.equal(store.liveSource(), 'role')
 })
 
 test('each role keeps its own digital human config', () => {
@@ -583,7 +573,7 @@ test('each role keeps its own digital human config', () => {
   assert.equal(store.loadOfficialGuhwoo().aspectRatio, '16:9')
   assert.equal(store.loadOfficialGuhwoo().brain, 'none')
   assert.equal(store.loadOfficialGuhwoo().voiceSource, 'client')
-  assert.equal(store.loadToolsGuhwoo().description, '测试外貌')
+  assert.equal(store.adminGuhwoo().ingestHost, '203.0.113.10')
 })
 
 test('role voice stays separate from the opening line', () => {
@@ -707,7 +697,7 @@ test('account keys keep official and test secrets separate', () => {
     persona: '人设',
     ingestHost: '203.0.113.10',
   })
-  assert.equal(store.loadToolsGuhwoo().apiKey, 'gw_live_official')
+  assert.equal(store.loadGuhwoo().apiKey, 'gw_live_official')
   assert.equal(store.loadGuhwoo().testApiKey, 'gw_live_testkey')
   assert.notEqual(store.loadGuhwoo().testStreamKey, store.loadGuhwoo().streamKey)
 })
@@ -1076,6 +1066,14 @@ test('tms cannot enable without secret id, secret key and biz type', () => {
   store.saveTms({ enabled: false, secretId: 'AKIDexample', secretKey: 'tencent-secret-key', bizType: 'live_chat' })
   assert.equal(store.tmsReady(), false)
   assert.equal(store.loadTms().secretKey, 'tencent-secret-key')
+})
+
+test('schedule stores the local record burn switch', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-cfg-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  assert.equal(store.loadSchedule().recordBurn, false)
+  store.saveSchedule({ ...store.loadSchedule(), recordBurn: true })
+  assert.equal(store.loadSchedule().recordBurn, true)
 })
 
 test('starting the store clears legacy auto schedule slots', () => {

@@ -29,16 +29,20 @@ function probeVideo(file) {
   return { width: Number(size[1]), height: Number(size[2]), seconds }
 }
 
-export async function buildOverlayMovie({ videoPath, timeline, dest, avatarDir = '' }) {
+export async function buildOverlayMovie({ videoPath, timeline, dest, avatarDir = '', tempDir = '', start = 0, duration = 0 }) {
   const ffmpeg = ffmpegPath()
   const info = probeVideo(videoPath)
   if (!ffmpeg || !info || !timeline) return false
   const fps = 10
-  const frames = Math.max(1, Math.ceil(info.seconds * fps))
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-overlay-frames-'))
+  const from = Math.max(0, Number(start) || 0)
+  const window = Number(duration) > 0 ? Number(duration) : Math.max(0.1, info.seconds - from)
+  const frames = Math.max(1, Math.ceil(window * fps))
+  const root = tempDir || os.tmpdir()
+  fs.mkdirSync(root, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(root, 'live-overlay-frames-'))
   try {
     for (let index = 0; index < frames; index += 1) {
-      const at = Math.round((index * 1000) / fps)
+      const at = Math.round(from * 1000 + (index * 1000) / fps)
       const state = overlayStateAt(timeline, at)
       const png = await paintOverlayFrameAsync({
         width: info.width,

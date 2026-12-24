@@ -215,9 +215,9 @@ test('room schedule saves only keep plans for published roles', () => {
   assert.match(script, /publishedIds\.has\(plan\.roleId\)/)
 })
 
-test('tools save writes guhwoo config rather than the active role', () => {
+test('tools save writes ingest settings rather than the active role', () => {
   const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
-  assert.match(script, /showRoleAccount\(await client\(\)\.saveGuhwoo\(payload\)\)/)
+  assert.match(script, /showRoleAccount\(await client\(\)\.saveGuhwoo\(ingestPayload\(data\)\)\)/)
   assert.equal(script.includes('await client().saveRole(editingRoleId, payload)'), false)
 })
 
@@ -228,6 +228,37 @@ test('products tab uses the same board layout as roles', () => {
   assert.match(admin, /class="product-head"/)
   assert.match(admin, /id="product-rows" class="product-cards"/)
   assert.match(script, /product-card/)
+})
+
+test('admin can toggle local burn and open the burn tab', () => {
+  const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  assert.match(admin, /开启烧录/)
+  assert.match(admin, /id="tab-burn"/)
+  assert.match(admin, /id="panel-burn"/)
+  assert.match(script, /recordBurnAllowed/)
+  assert.match(script, /tabBurn.hidden/)
+})
+
+test('burn tab can install the local burn environment', () => {
+  const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const api = fs.readFileSync(new URL('../src/api.js', import.meta.url), 'utf8')
+  assert.match(admin, /id="burn-setup"/)
+  assert.match(admin, /安装烧录环境/)
+  assert.match(admin, /id="burn-env"/)
+  assert.match(script, /setupBurnEnv/)
+  assert.match(script, /烧录环境已就绪/)
+  assert.match(api, /\/api\/admin\/burn\/env/)
+  assert.match(api, /\/api\/admin\/burn\/env\/setup/)
+})
+
+test('replay library cards can export burn files', () => {
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const api = fs.readFileSync(new URL('../src/api.js', import.meta.url), 'utf8')
+  assert.match(script, /dataset.action = 'export'/)
+  assert.match(script, /导出/)
+  assert.match(api, /\/api\/admin\/recordings\/export\//)
 })
 
 test('replay library uses the same board layout as roles', () => {
@@ -243,7 +274,7 @@ test('replay library uses the same board layout as roles', () => {
   assert.match(css, /body\.admin \.replay-library/)
 })
 
-test('room and tools start ask for a temporary live window', () => {
+test('room start asks for a temporary live window', () => {
   const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
   const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
   assert.match(admin, /配置直播/)
@@ -296,14 +327,19 @@ test('role editor saves digital human config on that role', () => {
   assert.match(script, /idlePrompt: roleIdlePromptInput\(\)\.value/)
 })
 
-test('tools form saves test config rather than a shared role card', () => {
+test('tools form saves ingest settings rather than a shared role card', () => {
   const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
-  const tools = admin.slice(admin.indexOf('id="guhwoo"'), admin.indexOf('id="live-status"'))
-  assert.match(tools, /保存测试配置/)
+  const tools = admin.slice(admin.indexOf('id="panel-tools"'), admin.indexOf('id="panel-products"'))
+  assert.match(tools, /保存收流设置/)
+  assert.match(tools, /name="ingestHost"/)
+  assert.match(tools, /name="ingestPort"/)
+  assert.equal(tools.includes('保存测试配置'), false)
   assert.equal(tools.includes('保存角色'), false)
   assert.equal(tools.includes('name="published"'), false)
   assert.equal(tools.includes('name="active"'), false)
   assert.equal(tools.includes('当前在播'), false)
+  assert.equal(tools.includes('id="start"'), false)
+  assert.equal(tools.includes('临场操作'), false)
 })
 
 test('role editor phone can run a private tiered live test', () => {
@@ -354,7 +390,7 @@ test('watch live room keeps shared classes for the admin phone', () => {
 test('basic settings hold official and test guhwoo keys', () => {
   const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
   const basic = admin.slice(admin.indexOf('id="panel-basic"'), admin.indexOf('id="panel-tools"'))
-  const tools = admin.slice(admin.indexOf('id="guhwoo"'), admin.indexOf('id="live-status"'))
+  const tools = admin.slice(admin.indexOf('id="panel-tools"'), admin.indexOf('id="panel-products"'))
   assert.match(basic, /name="officialApiKey"/)
   assert.match(basic, /name="testApiKey"/)
   assert.match(basic, /id="unlock-lives"/)
@@ -730,7 +766,8 @@ test('room start and stop target official live rather than tools test', () => {
   assert.match(submit, /openConfigureDialog\('role'/)
   assert.match(stop, /officialLive/)
   assert.match(paint, /officialLive/)
-  assert.match(script, /liveSource === 'tools'|source === 'tools'/)
+  assert.equal(script.includes("openConfigureDialog('tools'"), false)
+  assert.equal(script.includes("source: 'tools'"), false)
 })
 
 test('watch page fills the mobile viewport and keeps the resting lobby from growing past it after login', () => {
@@ -883,7 +920,7 @@ test('role editor uses the opening face as the character picture', () => {
   const editor = admin.slice(admin.indexOf('id="role-editor"'), admin.indexOf('id="panel-room"'))
   assert.equal(editor.includes('形象图片 URL'), false)
   assert.equal(editor.includes('id="role-image"'), false)
-  assert.match(admin, /形象图片 URL/)
+  assert.equal(admin.includes('形象图片 URL'), false)
   const render = script.slice(script.indexOf('function renderFaces'), script.indexOf('function readVideoSeconds'))
   assert.equal(render.includes('角色图·开场画面'), false)
   assert.match(render, /开场/)
@@ -1086,7 +1123,7 @@ test('live rooms open with sound on and without an unmute button', () => {
   assert.equal(adminHtml.includes('id="preview-unmute"'), false)
   assert.match(watch, /openLiveSound/)
   assert.match(roleTest, /openLiveSound/)
-  assert.match(admin, /openLiveSound/)
+  assert.equal(admin.includes('openLiveSound'), false)
   assert.equal(watch.includes('unmute.hidden = false'), false)
 })
 
