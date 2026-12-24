@@ -1,5 +1,6 @@
 import mpegts from 'mpegts.js'
 import { playLiveFlv } from './flvPlayback.js'
+import { liveFlvConfig } from './hostSpeechSync.js'
 
 export function playPlatformStream(video, url, options = {}) {
   const { isLive = true, ...rest } = options
@@ -8,7 +9,7 @@ export function playPlatformStream(video, url, options = {}) {
     createPlayer(streamUrl) {
       return mpegts.createPlayer(
         { type: 'flv', url: streamUrl, isLive },
-        { enableStashBuffer: false, stashInitialSize: 128, autoCleanupSourceBuffer: isLive },
+        liveFlvConfig(isLive),
       )
     },
     ...rest,

@@ -686,6 +686,22 @@ test('ordinary public lines keep their own fifty slots and SC stays pinned', () 
   assert.equal(add.includes('screenList.children.length > 50'), false)
 })
 
+test('off-air send notice uses the reusable watch toast', () => {
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const roleTest = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  const errorHandler = script.slice(script.indexOf("if (event.type === 'error')"), script.indexOf("if (event.type === 'session.closed')"))
+  assert.match(errorHandler, /当前没有直播/)
+  assert.match(errorHandler, /showWatchToast\('当前没有直播'\)/)
+  assert.equal(errorHandler.includes("error.textContent = event.error"), true)
+  const offAir = errorHandler.slice(errorHandler.indexOf("event.error === '当前没有直播'"), errorHandler.indexOf('} else {'))
+  assert.match(offAir, /showWatchToast\('当前没有直播'\)/)
+  assert.match(offAir, /error\.textContent = ''/)
+  assert.equal(offAir.includes('error.textContent = event.error'), false)
+  assert.match(roleTest, /当前没有直播/)
+  assert.match(roleTest, /showWatchToast\('当前没有直播'\)/)
+  assert.match(roleTest, /showChatError/)
+})
+
 test('watch page reuses one toast under the room bar for viewer notices', () => {
   const html = fs.readFileSync(new URL('../watch.html', import.meta.url), 'utf8')
   const admin = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
@@ -1400,6 +1416,20 @@ test('live studio shows a mute button that reflects and toggles the current soun
   assert.match(script, /openLiveSound/)
   assert.match(script, /closeLiveSound/)
   assert.match(script, /volumechange/)
+})
+
+test('host reply text waits for live playback instead of appearing ahead of the voice', () => {
+  const script = fs.readFileSync(new URL('../src/watch.ts', import.meta.url), 'utf8')
+  const player = fs.readFileSync(new URL('../src/flvPlayer.js', import.meta.url), 'utf8')
+  const events = script.slice(script.indexOf('function onRoomEvent'), script.indexOf("if (event.type === 'audience')") + 800)
+  assert.match(player, /liveFlvConfig/)
+  assert.match(script, /createHostSpeechSync/)
+  assert.match(script, /hostSpeech\.delay/)
+  assert.match(events, /event\.type === 'speech'/)
+  assert.match(events, /from === 'character'/)
+  const chat = events.slice(events.indexOf("if (event.type === 'chat')"), events.indexOf("if ((event.type === 'chat.removed'"))
+  assert.match(chat, /hostSpeech\.delay/)
+  assert.match(chat, /from !== 'character'|from === 'character'/)
 })
 
 test('watch page returns to the lobby as soon as the room is closing', () => {

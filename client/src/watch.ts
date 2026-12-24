@@ -8,6 +8,7 @@ import { reportedLine } from './reportCopy.js'
 import { muteNotice } from './muteCopy.js'
 import { closedReason } from './whep.js'
 import { bindLiveMuteButton, closeLiveSound, liveSoundNeedsTap, openLiveSound, unlockLiveSound } from './liveSound.js'
+import { createHostSpeechSync } from './hostSpeechSync.js'
 import { watchReturnUrl } from './watchReturn.js'
 type PlatformPlayback = { supported?: boolean, play: () => void, stop: () => void }
 let streamPlayer: Promise<{ playPlatformStream: (video: HTMLVideoElement, url: string, options?: Record<string, unknown>) => PlatformPlayback }> | null = null
@@ -199,6 +200,7 @@ const caption = document.querySelector<HTMLElement>('#caption')!
 const captionContext = document.querySelector<HTMLElement>('#caption-context')!
 const captionHost = document.querySelector<HTMLElement>('#caption-host')!
 const captionBody = document.querySelector<HTMLElement>('#caption-body')!
+const hostSpeech = createHostSpeechSync({ video: () => video })
 const status = document.querySelector<HTMLElement>('#status')!
 const walletRow = document.querySelector<HTMLElement>('#wallet')!
 const balance = document.querySelector<HTMLElement>('#balance')!
@@ -1052,6 +1054,7 @@ function clearLiveRoom() {
   danmakuTrack.style.paddingRight = ''
   closeDanmaku()
   collapseDanmakuIfEmpty()
+  hostSpeech.reset()
   caption.hidden = true
   captionContext.hidden = true
   captionContext.textContent = ''
@@ -1600,10 +1603,14 @@ function showCaption(event: { say?: string, hostName?: string, replyTo?: { id?: 
 
 function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?: string, replyTo?: { id?: string, nickname?: string, text?: string } | null, start?: number, end?: number, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, error?: string, reason?: string, status?: string, playbackUrl?: string, caption?: string, chats?: { id?: string, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, from?: string }[], items?: { id?: string, tier?: string, text?: string, seconds?: number, price?: number, sentAt?: number, status?: MineDanmaku['status'] }[], count?: number, viewers?: { nickname?: string, avatarUrl?: string }[], name?: string, emoji?: string, balance?: number, currency?: string, from?: string }) {
   if (event.type === 'audience') showAudience(event)
-  if (event.type === 'speech') showCaption(event)
+  if (event.type === 'speech') hostSpeech.delay(() => showCaption(event))
   if (event.type === 'chat') {
-    const line = addScreen({ id: event.id, nickname: event.nickname, avatarUrl: event.avatarUrl, text: event.text || '', tier: event.tier, from: event.from })
-    addDanmaku(event, line)
+    const show = () => {
+      const line = addScreen({ id: event.id, nickname: event.nickname, avatarUrl: event.avatarUrl, text: event.text || '', tier: event.tier, from: event.from })
+      addDanmaku(event, line)
+    }
+    if (event.from === 'character') hostSpeech.delay(show)
+    else show()
   }
   if ((event.type === 'chat.removed' || event.type === 'danmaku.removed') && event.id) removePosted(event.id)
   if (event.type === 'danmaku') addDanmaku(event)
@@ -1649,6 +1656,9 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
       if (!kickDialog.hidden) return
       if (player) showGuest()
       else openLoginDialog()
+    } else if (event.error === '当前没有直播') {
+      error.textContent = ''
+      showWatchToast('当前没有直播')
     } else {
       error.textContent = event.error || ''
     }
@@ -1664,6 +1674,7 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
     hideLiveLoading()
     hideLivePlay()
     status.textContent = closedReason(event.reason)
+    hostSpeech.reset()
     caption.hidden = true
     skipChargeConfirm = false
   }

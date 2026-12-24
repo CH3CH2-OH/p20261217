@@ -183,6 +183,14 @@ test('role test host replies are not added as danmaku', () => {
   assert.match(add, /from === 'character'/)
 })
 
+test('role test host replies wait for the live picture before appearing', () => {
+  const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
+  const paint = source.slice(source.indexOf('export async function paintRoleTestRoom'), source.indexOf('async function postChat'))
+  assert.match(source, /createHostSpeechSync/)
+  assert.match(paint, /hostSpeech\.delay/)
+  assert.match(paint, /from === 'character'|from !== 'character'/)
+})
+
 test('starting a role test clears previous danmaku, public chat, and the host caption', () => {
   const source = fs.readFileSync(new URL('../src/roleTestRoom.ts', import.meta.url), 'utf8')
   const start = source.slice(source.indexOf('export async function startRoleTestRoom'), source.indexOf('export function stopRoleTestRoom'))

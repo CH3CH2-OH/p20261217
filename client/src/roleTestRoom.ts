@@ -3,6 +3,7 @@ import { reportedLine } from './reportCopy.js'
 import { danmakuRemain, defaultDanmakuCopy, minePage, readDefaultDanmakuId, tierChoiceCopy, writeDefaultDanmakuId } from './danmakuOrder.js'
 import { playPlatformStream } from './livePlayer.js'
 import { liveSoundNeedsTap, openLiveSound, unlockLiveSound } from './liveSound.js'
+import { createHostSpeechSync } from './hostSpeechSync.js'
 
 const phone = document.querySelector<HTMLElement>('.role-phone')!
 const progress = document.querySelector<HTMLElement>('#role-test-progress')!
@@ -15,6 +16,8 @@ const hostName = document.querySelector<HTMLElement>('#rt-host-name')!
 const caption = document.querySelector<HTMLElement>('#rt-caption')!
 const captionHost = document.querySelector<HTMLElement>('#rt-caption-host')!
 const captionBody = document.querySelector<HTMLElement>('#rt-caption-body')!
+const hostSpeech = createHostSpeechSync({ video: () => video })
+let queuedCaption = ''
 const gifts = document.querySelector<HTMLElement>('#rt-gifts')!
 const giftsStatus = document.querySelector<HTMLElement>('#rt-gifts-status')!
 const balance = document.querySelector<HTMLElement>('#rt-balance')!
@@ -220,6 +223,16 @@ function showTierDefaultToast(item: Product) {
   showWatchToast(defaultDanmakuCopy({ name: item.name, price: item.exchangePrice }))
 }
 
+function showChatError(reason: unknown) {
+  const message = reason instanceof Error ? reason.message : '弹幕发送失败，请重试'
+  if (message === '当前没有直播') {
+    error.textContent = ''
+    showWatchToast('当前没有直播')
+    return
+  }
+  error.textContent = message
+}
+
 function applyDefaultDanmaku() {
   if (tierChosen && selected) return true
   const item = products.find((entry) => entry.itemId === readDefaultDanmakuId(localStorage)) || null
@@ -356,15 +369,25 @@ function addDanmaku(line: ChatLine) {
 export async function paintRoleTestRoom() {
   const response = await roleTestFetch('/api/admin/role-test')
   const state = await response.json().catch(() => ({}))
-  caption.hidden = !state.caption
-  captionHost.textContent = `${state.hostName || hostName.textContent || '主播'}:`
-  captionBody.textContent = state.caption || ''
+  const nextCaption = state.caption || ''
+  if (nextCaption !== queuedCaption) {
+    queuedCaption = nextCaption
+    hostSpeech.delay(() => {
+      caption.hidden = !nextCaption
+      captionHost.textContent = `${state.hostName || hostName.textContent || '主播'}:`
+      captionBody.textContent = nextCaption
+    })
+  }
   for (const line of (state.chats || []) as ChatLine[]) {
     const key = `${line.sentAt || ''}:${line.nickname || ''}:${line.text || ''}`
     if (seen.has(key)) continue
     seen.add(key)
-    addScreen(line.nickname || '测试', line.text || '', line.tier || '', line.id || '', 'chat', line.from || 'viewer')
-    if (line.from !== 'character') addDanmaku(line)
+    const show = () => {
+      addScreen(line.nickname || '测试', line.text || '', line.tier || '', line.id || '', 'chat', line.from || 'viewer')
+      if (line.from !== 'character') addDanmaku(line)
+    }
+    if (line.from === 'character') hostSpeech.delay(show)
+    else show()
   }
 }
 
@@ -403,6 +426,8 @@ export async function startRoleTestRoom(start: { hostName: string, aspectRatio: 
   giftsStatus.hidden = true
   skipChargeConfirm = false
   seen = new Set()
+  queuedCaption = ''
+  hostSpeech.reset()
   mines.splice(0, mines.length)
   minePageIndex = 0
   renderMine()
@@ -489,6 +514,8 @@ export function stopRoleTestRoom() {
   pictureWait = null
   stopPlayback?.()
   stopPlayback = null
+  hostSpeech.reset()
+  queuedCaption = ''
   soundUnlock.disarm()
   video.muted = true
   video.removeAttribute('src')
@@ -536,7 +563,7 @@ chat.addEventListener('submit', (event) => {
     chargeConfirm.hidden = false
     return
   }
-  postChat(text).catch((reason) => { error.textContent = reason instanceof Error ? reason.message : '弹幕发送失败，请重试' })
+  postChat(text).catch(showChatError)
 })
 
 tierGrid.addEventListener('click', (event) => {
@@ -573,7 +600,7 @@ document.querySelector('#rt-charge-ok')!.addEventListener('click', () => {
   if (chargeSkip.checked) skipChargeConfirm = true
   chargeConfirm.hidden = true
   const text = input.value.trim()
-  if (text) postChat(text).catch((reason) => { error.textContent = reason instanceof Error ? reason.message : '弹幕发送失败，请重试' })
+  if (text) postChat(text).catch(showChatError)
 })
 document.querySelector('#rt-sc')!.addEventListener('click', () => {
   scSheet.hidden = !scSheet.hidden
