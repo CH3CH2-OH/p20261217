@@ -57,6 +57,34 @@ body.admin .tabs {
 #panel-accounts {
   padding: 24px;
 }
+#admin-allow-board {
+  margin-bottom: 28px;
+}
+#admin-allow-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: end;
+  margin-bottom: 16px;
+}
+#admin-allow-rows,
+#admin-locked-rows {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 16px;
+  display: grid;
+  gap: 12px;
+}
+#admin-allow-rows li,
+#admin-locked-rows li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 12px;
+  background: white;
+  border-radius: 10px;
+}
 #account-create {
   display: flex;
   flex-wrap: wrap;

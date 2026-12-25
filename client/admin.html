@@ -463,6 +463,19 @@
       </div>
       <div id="panel-accounts" role="tabpanel" hidden>
         <h2>管理员</h2>
+        <section id="admin-allow-board">
+          <h3>IP 白名单</h3>
+          <p>当前 IP：<span id="admin-current-ip"></span></p>
+          <p class="mask">本机始终可以访问，不用写进名单。</p>
+          <form id="admin-allow-form">
+            <label>IP <input id="admin-allow-ip" name="ip" required /></label>
+            <button type="submit">加入名单</button>
+          </form>
+          <ul id="admin-allow-rows"></ul>
+          <h3>已锁定的 IP</h3>
+          <p id="admin-locked-empty" hidden>暂无锁定 IP</p>
+          <ul id="admin-locked-rows"></ul>
+        </section>
         <form id="account-create">
           <label>用户名 <input name="username" required /></label>
           <label>密码 <input name="password" required /></label>
@@ -472,17 +485,6 @@
         <h3>登录记录</h3>
         <p id="login-log-empty" hidden>暂无登录记录</p>
         <ul id="login-log-rows"></ul>
-        <h3>允许访问的 IP</h3>
-        <p>当前 IP：<span id="admin-current-ip"></span></p>
-        <p class="mask">本机始终可以访问，不用写进名单。</p>
-        <form id="admin-allow-form">
-          <label>IP <input id="admin-allow-ip" name="ip" required /></label>
-          <button type="submit">加入名单</button>
-        </form>
-        <ul id="admin-allow-rows"></ul>
-        <h3>已锁定的 IP</h3>
-        <p id="admin-locked-empty" hidden>暂无锁定 IP</p>
-        <ul id="admin-locked-rows"></ul>
       </div>
       <dialog id="room-dialog">
         <form id="room-dialog-form">
