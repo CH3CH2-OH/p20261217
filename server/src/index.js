@@ -27,12 +27,16 @@ import { shouldSaveLive } from './recordPolicy.js'
 import { createTencentModeratorFromStore } from './tencentModeration.js'
 import { createLiveStatus } from './liveStatus.js'
 import { createAdminUsers } from './adminUsers.js'
+import { createAdminAccess } from './adminAccess.js'
+import { createAdminLockout } from './adminLockout.js'
 import { createAdminLoginLogs } from './adminLoginLogs.js'
 import { createViewerActivity } from './viewerActivity.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
 const adminUsers = createAdminUsers({ file: path.join(root, 'data', 'adminUsers.json') })
+const adminAccess = createAdminAccess({ file: path.join(root, 'data', 'adminAccess.json') })
+const adminLockout = createAdminLockout()
 const adminLoginLogs = createAdminLoginLogs({ file: path.join(root, 'data', 'adminLoginLogs.json') })
 const viewerActivity = createViewerActivity({ file: path.join(root, 'data', 'viewerActivity.json') })
 const gateway = createGuhwooGateway({
@@ -234,6 +238,8 @@ const server = createApp({
   funloomLogin,
   avatars,
   adminUsers,
+  adminAccess,
+  adminLockout,
   adminLoginLogs,
   viewerActivity,
   shop,
@@ -293,6 +299,7 @@ server.listen(port, host, () => {
   const addresses = Object.values(os.networkInterfaces()).flat().filter((entry) => entry && (entry.family === 'IPv4' || entry.family === 4) && !entry.internal)
   const urls = addresses.map((entry) => `http://${entry.address}:${port}`)
   console.log(urls.length ? `局域网可访问 ${urls.join('、')}` : `listening on ${host}:${port}`)
+  console.log(`管理后台 http://127.0.0.1:${port}${adminAccess.path()}`)
 })
 
 function resilient(url) {

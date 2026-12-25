@@ -204,7 +204,7 @@ function presentSchedule(store, scheduler) {
   }
 }
 
-export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null, viewerActivity = null, recordBurn = recordBurnEnabled(), avatarDir = '', burnQueue = null, burnEnv = null, kickViewers = () => {} }) {
+export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null, viewerActivity = null, recordBurn = recordBurnEnabled(), avatarDir = '', burnQueue = null, burnEnv = null, kickViewers = () => {}, adminAccess = null, adminLockout = null }) {
   const sessions = adminUsers ? createAdminSessions({ users: adminUsers }) : null
   function currentAdmin(req) {
     return sessions?.userFor(bearer(req)) || ''
@@ -245,13 +245,46 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
     }
     const url = new URL(req.url, 'http://localhost')
     try {
+      const clientIp = loginIp(req)
+      const adminPage = url.pathname === '/admin' || url.pathname === '/admin.html' || (adminAccess && url.pathname === adminAccess.path())
+      if (adminAccess && (adminPage || url.pathname.startsWith('/api/admin/'))) {
+        if (!adminAccess.allowed(clientIp)) return send(res, 404, { error: 'not found' })
+      }
+      if (adminAccess && (url.pathname === '/admin' || url.pathname === '/admin.html')) {
+        return send(res, 404, { error: 'not found' })
+      }
       if (adminUsers && req.method === 'POST' && url.pathname === '/api/admin/login') {
         const body = await readBody(req)
         const username = String(body.username || '').trim()
+        const ip = loginIp(req)
+        if (adminLockout?.locked(ip)) {
+          adminLoginLogs?.record({ username, ok: false, ip })
+          return send(res, 403, { error: '登录失败次数过多，请稍后再试' })
+        }
         const token = sessions.login(body.username, body.password)
-        adminLoginLogs?.record({ username, ok: Boolean(token), ip: loginIp(req) })
-        if (!token) return send(res, 401, { error: '账户或密码不正确' })
+        adminLoginLogs?.record({ username, ok: Boolean(token), ip })
+        if (!token) {
+          adminLockout?.fail(ip)
+          return send(res, 401, { error: '账户或密码不正确' })
+        }
+        adminLockout?.succeed(ip)
         return send(res, 200, { token, username })
+      }
+      if (adminAccess && req.method === 'GET' && url.pathname === '/api/admin/access') {
+        if (!requireAdmin(req, res)) return
+        return send(res, 200, adminAccess.snapshot(loginIp(req), adminLockout?.lockedIps() || []))
+      }
+      if (adminAccess && req.method === 'PUT' && url.pathname === '/api/admin/access') {
+        if (!requireAdmin(req, res)) return
+        const body = await readBody(req)
+        adminAccess.saveAllowIps(body.allowIps, loginIp(req))
+        return send(res, 200, adminAccess.snapshot(loginIp(req), adminLockout?.lockedIps() || []))
+      }
+      if (adminAccess && req.method === 'POST' && url.pathname === '/api/admin/access/unlock') {
+        if (!requireAdmin(req, res)) return
+        const body = await readBody(req)
+        adminLockout?.unlock(body.ip)
+        return send(res, 200, adminAccess.snapshot(loginIp(req), adminLockout?.lockedIps() || []))
       }
       if (adminLoginLogs && req.method === 'GET' && url.pathname === '/api/admin/login-logs') {
         if (!requireAdmin(req, res)) return
@@ -885,7 +918,12 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
         return send(res, 200, { voices: await voices(saved.apiKey) })
       }
       if (assetsDir && req.method === 'GET') {
-        const pages = { '/admin': 'admin.html', '/watch': 'watch.html', '/dlm': 'dlm.html', '/': 'watch.html' }
+        const pages = {
+          '/watch': 'watch.html',
+          '/dlm': 'dlm.html',
+          '/': 'watch.html',
+          ...(adminAccess ? { [adminAccess.path()]: 'admin.html' } : { '/admin': 'admin.html' }),
+        }
         const relative = pages[url.pathname] || url.pathname.replace(/^[/\\]+/, '')
         const root = path.resolve(assetsDir)
         const file = path.resolve(root, relative)

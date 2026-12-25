@@ -11,6 +11,10 @@ test('admin path serves the built html', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   fs.writeFileSync(path.join(root, 'admin.html'), '<p>admin</p>')
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  const adminAccess = {
+    path: () => '/m/aaaaaaaaaaaaaaaaaaaaaaaa',
+    allowed: () => true,
+  }
   const server = createApp({
     store,
     adminToken: 'secret',
@@ -18,9 +22,12 @@ test('admin path serves the built html', async () => {
     room: createLiveRoom({ openSession: async () => { throw new Error('unused') } }),
     voices: async () => [],
     assetsDir: root,
+    adminAccess,
   })
   const base = await listen(server)
-  const response = await fetch(base + '/admin')
+  assert.equal((await fetch(base + '/admin')).status, 404)
+  assert.equal((await fetch(base + '/admin.html')).status, 404)
+  const response = await fetch(base + '/m/aaaaaaaaaaaaaaaaaaaaaaaa')
   assert.equal(await response.text(), '<p>admin</p>')
   server.close()
 })

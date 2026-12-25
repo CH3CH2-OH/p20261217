@@ -92,5 +92,8 @@ export function api(base, tokenReader, fetchImpl = fetch) {
     createUser: (value) => request('/api/admin/users', { method: 'POST', body: JSON.stringify(value) }),
     saveUserPassword: (username, password) => request(`/api/admin/users/${encodeURIComponent(username)}`, { method: 'PUT', body: JSON.stringify({ password }) }),
     deleteUser: (username) => request(`/api/admin/users/${encodeURIComponent(username)}`, { method: 'DELETE' }),
+    getAdminAccess: () => request('/api/admin/access'),
+    saveAdminAccess: (allowIps) => request('/api/admin/access', { method: 'PUT', body: JSON.stringify({ allowIps }) }),
+    unlockAdminIp: (ip) => request('/api/admin/access/unlock', { method: 'POST', body: JSON.stringify({ ip }) }),
   }
 }

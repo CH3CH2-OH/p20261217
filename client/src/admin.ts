@@ -51,6 +51,12 @@ const accountCreate = document.querySelector<HTMLFormElement>('#account-create')
 const accountRows = document.querySelector<HTMLElement>('#account-rows')!
 const loginLogEmpty = document.querySelector<HTMLElement>('#login-log-empty')!
 const loginLogRows = document.querySelector<HTMLElement>('#login-log-rows')!
+const adminCurrentIp = document.querySelector<HTMLElement>('#admin-current-ip')!
+const adminAllowForm = document.querySelector<HTMLFormElement>('#admin-allow-form')!
+const adminAllowIp = document.querySelector<HTMLInputElement>('#admin-allow-ip')!
+const adminAllowRows = document.querySelector<HTMLElement>('#admin-allow-rows')!
+const adminLockedEmpty = document.querySelector<HTMLElement>('#admin-locked-empty')!
+const adminLockedRows = document.querySelector<HTMLElement>('#admin-locked-rows')!
 const ADMIN_SESSION = 'live.admin.session'
 const ADMIN_USER = 'live.admin.user'
 const reportRows = document.querySelector<HTMLElement>('#report-rows')!
@@ -1111,6 +1117,51 @@ async function loadAccounts() {
     accountRows.append(row)
   }
   await loadLoginLogs()
+  await loadAdminAccess()
+}
+
+async function loadAdminAccess() {
+  const body = await client().getAdminAccess()
+  adminCurrentIp.textContent = body.currentIp || ''
+  adminAllowRows.replaceChildren()
+  for (const ip of body.allowIps || []) {
+    const row = document.createElement('li')
+    const text = document.createElement('span')
+    text.textContent = ip
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.textContent = '删除'
+    remove.addEventListener('click', () => {
+      const next = (body.allowIps || []).filter((item: string) => item !== ip)
+      client().saveAdminAccess(next).then(async () => {
+        await loadAdminAccess()
+        showNote('允许 IP 已更新')
+      }).catch((reason) => {
+        showError(reason instanceof Error ? reason : new Error('不能删除当前访问 IP'))
+      })
+    })
+    row.append(text, remove)
+    adminAllowRows.append(row)
+  }
+  const locked = body.lockedIps || []
+  adminLockedRows.replaceChildren()
+  adminLockedEmpty.hidden = locked.length > 0
+  for (const ip of locked) {
+    const row = document.createElement('li')
+    const text = document.createElement('span')
+    text.textContent = ip
+    const unlock = document.createElement('button')
+    unlock.type = 'button'
+    unlock.textContent = '解除锁定'
+    unlock.addEventListener('click', () => {
+      client().unlockAdminIp(ip).then(async () => {
+        await loadAdminAccess()
+        showNote('已解除锁定')
+      }).catch(showError)
+    })
+    row.append(text, unlock)
+    adminLockedRows.append(row)
+  }
 }
 
 async function enterAdmin() {
@@ -2034,7 +2085,10 @@ adminLoginForm.addEventListener('submit', (event) => {
     sessionStorage.setItem(ADMIN_SESSION, body.token)
     sessionStorage.setItem(ADMIN_USER, body.username)
     await enterAdmin()
-  }).catch(() => {
+  }).catch((reason) => {
+    adminLoginError.textContent = reason instanceof Error && reason.message === '登录失败次数过多，请稍后再试'
+      ? reason.message
+      : '账户或密码不正确'
     adminLoginError.hidden = false
   })
 })
@@ -2054,6 +2108,17 @@ accountCreate.addEventListener('submit', (event) => {
     accountCreate.reset()
     await loadAccounts()
     showNote('用户已新增')
+  }).catch(showError)
+})
+adminAllowForm.addEventListener('submit', (event) => {
+  event.preventDefault()
+  client().getAdminAccess().then((body) => {
+    const next = [...(body.allowIps || []), adminAllowIp.value]
+    return client().saveAdminAccess(next)
+  }).then(async () => {
+    adminAllowForm.reset()
+    await loadAdminAccess()
+    showNote('允许 IP 已更新')
   }).catch(showError)
 })
 showConfig('roles')
