@@ -48,6 +48,7 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
   const closeRetryDelays = [1000, 2000, 4000]
   let monitor = emptyMonitor()
   let replying = null
+  let replySpoken = false
   let caption = ''
   let captionTimer = null
   let chats = []
@@ -67,6 +68,7 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
         text: String(line.text || ''),
         ...(line.id ? { id: line.id } : {}),
       }
+      replySpoken = false
       if (!['blue', 'green', 'yellow', 'red'].includes(line.tier)) await onRead(line)
       await handle.userText(line.text, speakableNickname(line.nickname))
       pendingRound = { viewerText: String(line.text || ''), replyText: '' }
@@ -103,6 +105,7 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
     monitor = emptyMonitor()
     clearCaptionTimer()
     replying = null
+    replySpoken = false
     caption = ''
     chats = []
     stages = []
@@ -120,7 +123,10 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
     clearCaptionTimer()
     if (!caption && !replying) return
     caption = ''
-    replying = null
+    if (replySpoken) {
+      replying = null
+      replySpoken = false
+    }
     emit({ type: 'speech', say: '', hostName: characterName(), replyTo: null })
   }
   function holdCaption(ms) {
@@ -222,6 +228,7 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
             if (event.type === 'image.changed') director?.noteImage(event.image || 'character')
             if (event.type === 'speech.started' && pendingRound) pendingRound.replyText += event.say || ''
             if (event.type === 'speech.started') {
+              replySpoken = true
               caption = event.say || ''
               const hostLine = { type: 'chat', id: randomUUID(), from: 'character', playerId: null, nickname: characterName(), avatarUrl: '', text: event.say }
               rememberChat(hostLine)

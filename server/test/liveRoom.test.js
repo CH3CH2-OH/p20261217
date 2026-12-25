@@ -698,3 +698,34 @@ test('a second stop waits for the closing already in progress', async () => {
   assert.equal(closes, 1)
   assert.equal(room.getState().status, 'idle')
 })
+
+test('the next ordinary reply keeps its danmaku after the previous caption hides', async () => {
+  const events = []
+  const sent = []
+  const time = fakeTime()
+  let listener
+  const room = createLiveRoom({
+    dialoguePolicy: 'reading',
+    now: time.now,
+    schedule: time.schedule,
+    cancel: time.cancel,
+    openSession: async () => ({
+      sessionId: 'sess_1',
+      ready: async () => {},
+      userText: async (text) => sent.push(text),
+      subscribe: (fn) => { listener = fn; return () => {} },
+      close: async () => {},
+    }),
+  })
+  room.subscribe((event) => events.push(event))
+  await room.start(config)
+  await room.chat(player, '第一句')
+  await room.chat(player, '第二句')
+  assert.deepEqual(sent, ['第一句'])
+  listener({ type: 'speech.started', say: '先回第一句', start: 0, end: 2 })
+  await time.advance(2000)
+  assert.deepEqual(sent, ['第一句', '第二句'])
+  listener({ type: 'speech.started', say: '再回第二句', start: 2, end: 4 })
+  const second = events.filter((event) => event.type === 'speech' && event.say === '再回第二句').at(-1)
+  assert.equal(second.replyTo?.text, '第二句')
+})
