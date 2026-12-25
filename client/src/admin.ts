@@ -51,6 +51,10 @@ const accountCreate = document.querySelector<HTMLFormElement>('#account-create')
 const accountRows = document.querySelector<HTMLElement>('#account-rows')!
 const loginLogEmpty = document.querySelector<HTMLElement>('#login-log-empty')!
 const loginLogRows = document.querySelector<HTMLElement>('#login-log-rows')!
+const actionLogDialog = document.querySelector<HTMLDialogElement>('#action-log-dialog')!
+const actionLogEmpty = document.querySelector<HTMLElement>('#action-log-empty')!
+const actionLogRows = document.querySelector<HTMLElement>('#action-log-rows')!
+const actionLogClose = document.querySelector<HTMLButtonElement>('#action-log-close')!
 const adminCurrentIp = document.querySelector<HTMLElement>('#admin-current-ip')!
 const adminAllowForm = document.querySelector<HTMLFormElement>('#admin-allow-form')!
 const adminAllowIp = document.querySelector<HTMLInputElement>('#admin-allow-ip')!
@@ -928,6 +932,30 @@ async function loadLoginLogs() {
   }
 }
 
+async function openActionLogs() {
+  const body = await client().listActionLogs()
+  const logs = body.logs || []
+  actionLogRows.replaceChildren()
+  actionLogEmpty.hidden = logs.length > 0
+  for (const log of logs) {
+    const row = document.createElement('li')
+    const name = document.createElement('strong')
+    name.textContent = log.username || ''
+    const action = document.createElement('span')
+    action.textContent = log.action || ''
+    const detail = document.createElement('span')
+    detail.textContent = log.detail || ''
+    const ip = document.createElement('span')
+    ip.textContent = log.ip || ''
+    const time = document.createElement('time')
+    time.dateTime = log.at || ''
+    time.textContent = formatLoginTime(log.at || '')
+    row.append(name, action, detail, ip, time)
+    actionLogRows.append(row)
+  }
+  actionLogDialog.showModal()
+}
+
 function danmakuKind(tier: string, name: string) {
   if (tier === 'blue') return '蓝色 SC'
   if (tier === 'green') return '绿色 SC'
@@ -1114,6 +1142,13 @@ async function loadAccounts() {
       })
       row.append(remove)
     }
+    const record = document.createElement('button')
+    record.type = 'button'
+    record.textContent = '记录'
+    record.addEventListener('click', () => {
+      openActionLogs().catch(showError)
+    })
+    row.append(record)
     accountRows.append(row)
   }
   await loadLoginLogs()
@@ -2091,6 +2126,9 @@ adminLoginForm.addEventListener('submit', (event) => {
       : '账户或密码不正确'
     adminLoginError.hidden = false
   })
+})
+actionLogClose.addEventListener('click', () => {
+  actionLogDialog.close()
 })
 adminLogout.addEventListener('click', () => {
   client().logoutAdmin().catch(() => {}).finally(() => {

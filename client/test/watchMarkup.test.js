@@ -1500,3 +1500,15 @@ test('admin accounts tab manages allow ips and locked ips', () => {
   assert.match(api, /\/api\/admin\/access\/unlock/)
   assert.match(script, /不能删除当前访问 IP/)
 })
+
+test('admin accounts tab has a record button that opens all action logs', () => {
+  const html = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const api = fs.readFileSync(new URL('../src/api.js', import.meta.url), 'utf8')
+  assert.match(html, /id="action-log-dialog"/)
+  assert.match(html, /操作记录/)
+  assert.match(html, /暂无操作记录/)
+  assert.match(script, /textContent = '记录'/)
+  assert.match(script, /listActionLogs/)
+  assert.match(api, /\/api\/admin\/action-logs/)
+})

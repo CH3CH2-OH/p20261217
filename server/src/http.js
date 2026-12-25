@@ -11,6 +11,7 @@ import { overlayPathFor, readOverlayTimeline } from './liveOverlayLog.js'
 import { packFinishedFlvs } from './recordMp4.js'
 import { createAdminSessions } from './adminSessions.js'
 import { loginIp } from './adminLoginLogs.js'
+import { describeAdminAction, isAdminMutation } from './adminActionLogs.js'
 
 function proxyFlv(req, res, httpPort, streamName) {
   const upstream = http.request({
@@ -204,7 +205,7 @@ function presentSchedule(store, scheduler) {
   }
 }
 
-export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null, viewerActivity = null, recordBurn = recordBurnEnabled(), avatarDir = '', burnQueue = null, burnEnv = null, kickViewers = () => {}, adminAccess = null, adminLockout = null }) {
+export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null, adminActionLogs = null, viewerActivity = null, recordBurn = recordBurnEnabled(), avatarDir = '', burnQueue = null, burnEnv = null, kickViewers = () => {}, adminAccess = null, adminLockout = null }) {
   const sessions = adminUsers ? createAdminSessions({ users: adminUsers }) : null
   function currentAdmin(req) {
     return sessions?.userFor(bearer(req)) || ''
@@ -253,6 +254,21 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
       if (adminAccess && (url.pathname === '/admin' || url.pathname === '/admin.html')) {
         return send(res, 404, { error: 'not found' })
       }
+      if (adminActionLogs && isAdminMutation(req.method, url.pathname)) {
+        const actor = currentAdmin(req)
+        if (actor) {
+          res.on('finish', () => {
+            if (res.statusCode < 200 || res.statusCode >= 400) return
+            const described = describeAdminAction(req.method, url.pathname)
+            adminActionLogs.record({
+              username: actor,
+              action: described.action,
+              detail: described.detail,
+              ip: clientIp,
+            })
+          })
+        }
+      }
       if (adminUsers && req.method === 'POST' && url.pathname === '/api/admin/login') {
         const body = await readBody(req)
         const username = String(body.username || '').trim()
@@ -289,6 +305,10 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
       if (adminLoginLogs && req.method === 'GET' && url.pathname === '/api/admin/login-logs') {
         if (!requireAdmin(req, res)) return
         return send(res, 200, { logs: adminLoginLogs.list() })
+      }
+      if (adminActionLogs && req.method === 'GET' && url.pathname === '/api/admin/action-logs') {
+        if (!requireAdmin(req, res)) return
+        return send(res, 200, { logs: adminActionLogs.list() })
       }
       if (viewerActivity && req.method === 'GET' && url.pathname === '/api/admin/viewers') {
         if (!requireAdmin(req, res)) return

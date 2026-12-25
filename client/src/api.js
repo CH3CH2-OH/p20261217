@@ -87,6 +87,7 @@ export function api(base, tokenReader, fetchImpl = fetch) {
     logoutAdmin: () => request('/api/admin/logout', { method: 'POST' }),
     listUsers: () => request('/api/admin/users'),
     listLoginLogs: () => request('/api/admin/login-logs'),
+    listActionLogs: () => request('/api/admin/action-logs'),
     listViewers: () => request('/api/admin/viewers'),
     refreshViewer: (id) => request(`/api/admin/viewers/${encodeURIComponent(id)}`),
     createUser: (value) => request('/api/admin/users', { method: 'POST', body: JSON.stringify(value) }),

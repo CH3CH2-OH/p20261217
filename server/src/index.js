@@ -30,6 +30,7 @@ import { createAdminUsers } from './adminUsers.js'
 import { createAdminAccess } from './adminAccess.js'
 import { createAdminLockout } from './adminLockout.js'
 import { createAdminLoginLogs } from './adminLoginLogs.js'
+import { createAdminActionLogs } from './adminActionLogs.js'
 import { createViewerActivity } from './viewerActivity.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -38,6 +39,7 @@ const adminUsers = createAdminUsers({ file: path.join(root, 'data', 'adminUsers.
 const adminAccess = createAdminAccess({ file: path.join(root, 'data', 'adminAccess.json') })
 const adminLockout = createAdminLockout()
 const adminLoginLogs = createAdminLoginLogs({ file: path.join(root, 'data', 'adminLoginLogs.json') })
+const adminActionLogs = createAdminActionLogs({ file: path.join(root, 'data', 'adminActionLogs.json') })
 const viewerActivity = createViewerActivity({ file: path.join(root, 'data', 'viewerActivity.json') })
 const gateway = createGuhwooGateway({
   fetch: globalThis.fetch,
@@ -241,6 +243,7 @@ const server = createApp({
   adminAccess,
   adminLockout,
   adminLoginLogs,
+  adminActionLogs,
   viewerActivity,
   shop,
   scheduler,

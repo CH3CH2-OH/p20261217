@@ -124,6 +124,33 @@ body.admin .tabs {
   background: white;
   border-radius: 10px;
 }
+#action-log-dialog {
+  border: 0;
+  border-radius: 16px;
+  width: min(860px, calc(100% - 32px));
+  padding: 24px;
+  background: #f4f5fa;
+  color: #20243a;
+}
+#action-log-dialog::backdrop { background: rgba(32, 36, 58, 0.35); }
+#action-log-rows {
+  list-style: none;
+  padding: 0;
+  margin: 16px 0 0;
+  display: grid;
+  gap: 12px;
+  max-height: min(60vh, 520px);
+  overflow: auto;
+}
+#action-log-rows li {
+  display: grid;
+  grid-template-columns: minmax(100px, 0.8fr) minmax(120px, 1fr) minmax(120px, 1fr) minmax(120px, 1fr) minmax(160px, 1.2fr);
+  gap: 8px;
+  align-items: center;
+  padding: 12px;
+  background: white;
+  border-radius: 10px;
+}
 .viewer-card-head {
   display: flex;
   justify-content: space-between;
