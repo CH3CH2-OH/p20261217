@@ -663,7 +663,7 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
         test: adminFunloomProfile(doc.test),
       }
     },
-    saveFunloom(input) {
+    saveFunloom(input, hooks = {}) {
       const existing = loadFunloomDoc()
       const official = validateFunloomProfile(readFunloomInput(input?.official, existing.official), '正式')
       const test = validateFunloomProfile(readFunloomInput(input?.test, existing.test), '测试')
@@ -675,6 +675,7 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
         throw new Error('当前使用的配置必须完整')
       }
       const switched = active !== existing.active
+      if (switched) hooks.beforeSwitch?.()
       writeJsonAtomic(funloomFile, { active, official, test })
       writeJsonAtomic(path.join(projectRoot, 'funloom.config.json'), {
         appId: chosen.appId,

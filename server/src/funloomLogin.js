@@ -127,7 +127,7 @@ export function createFunloomLogin(store, { createClient = createFunloomServerCl
       remember(chatToken, { id, nickname, avatarUrl })
       onLogin({ id, nickname, avatarUrl, loginBalance })
       onReplaced(id)
-      return { id, nickname, avatarUrl, chatToken }
+      return { id, nickname, avatarUrl, chatToken, appId: value.appId }
     },
     localizeSavedAvatars,
     clearViewers() {

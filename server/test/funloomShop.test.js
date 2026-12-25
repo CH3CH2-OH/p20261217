@@ -253,6 +253,24 @@ test('wallet returns the Funloom balance for the logged-in viewer', async () => 
   await assert.rejects(shop.wallet('missing'), (error) => error.status === 401 && error.message === '请先登录')
 })
 
+test('wallet asks the viewer to login again when Funloom rejects the old app authorization', async () => {
+  const { shop } = fixture({
+    app: { async getConfig() { return { items: [] } } },
+    wallet: {
+      async getBalance() {
+        throw new FunloomApiError({
+          message: 'The requested payer has not authorized this game',
+          status: 403,
+          code: 'USER_AUTHORIZATION_REQUIRED',
+        })
+      },
+    },
+    items: { async exchange() { return { balance: 0 } } },
+    recharge: { async createSession() { return { sessionId: 'ers_1', checkoutUrl: 'http://neo.kurangames.cn/funloom/external/recharge?sessionId=ers_1' } } },
+  })
+  await assert.rejects(shop.wallet('token-1'), (error) => error.status === 401 && error.message === '请先登录')
+})
+
 test('gift route broadcasts to watchers and wallet uses the chat token header', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })

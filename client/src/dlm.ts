@@ -35,7 +35,7 @@ function readPlayer() {
   for (const store of [localStorage, sessionStorage]) {
     try {
       const value = JSON.parse(readStore(store, playerKey) || '')
-      if (value && typeof value.id === 'string' && typeof value.chatToken === 'string') return value
+      if (value && typeof value.id === 'string' && typeof value.chatToken === 'string' && typeof value.appId === 'string') return value
     } catch {
       /* 没有已保存的登录 */
     }
@@ -43,7 +43,7 @@ function readPlayer() {
   return null
 }
 
-function savePlayer(player: { id: string, nickname?: string, avatarUrl?: string, chatToken: string }) {
+function savePlayer(player: { id: string, nickname?: string, avatarUrl?: string, chatToken: string, appId?: string }) {
   const raw = JSON.stringify(player)
   writeStore(localStorage, playerKey, raw)
   writeStore(sessionStorage, playerKey, raw)
@@ -71,13 +71,18 @@ async function loginConfig() {
 async function currentAccount() {
   const saved = readPlayer()
   if (!saved?.chatToken) return null
+  const config = await loginConfig()
+  if (!config?.appId || saved.appId !== config.appId) {
+    clearPlayer()
+    return null
+  }
   const response = await fetch('/api/funloom/me', { headers: { 'x-chat-token': saved.chatToken } })
   if (!response.ok) {
     clearPlayer()
     return null
   }
   const body = await response.json().catch(() => ({}))
-  const account = { ...saved, id: body.id || saved.id, nickname: body.nickname || '', avatarUrl: body.avatarUrl || '', chatToken: saved.chatToken }
+  const account = { ...saved, id: body.id || saved.id, nickname: body.nickname || '', avatarUrl: body.avatarUrl || '', chatToken: saved.chatToken, appId: saved.appId }
   savePlayer(account)
   return account
 }

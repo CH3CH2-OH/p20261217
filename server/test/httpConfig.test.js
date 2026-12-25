@@ -283,9 +283,13 @@ test('switching funloom logs viewers out and refreshes products', async () => {
   const kicked = []
   let refreshed = 0
   let dropped = 0
+  let clearedOnAppId = ''
   const funloomLogin = {
     viewer(token) { return viewers.get(token) || null },
-    clearViewers() { viewers.clear() },
+    clearViewers() {
+      clearedOnAppId = store.loadFunloom().appId
+      viewers.clear()
+    },
     config() { return { configured: true, appId: store.loadFunloom().appId } },
   }
   const shop = {
@@ -325,6 +329,7 @@ test('switching funloom logs viewers out and refreshes products', async () => {
   assert.equal(body.active, 'test')
   assert.equal(body.switched, true)
   assert.equal(viewers.size, 0)
+  assert.equal(clearedOnAppId, 'app-1')
   assert.deepEqual(kicked, ['登录配置已切换，请重新登录'])
   assert.equal(dropped, 1)
   assert.equal(refreshed, 1)

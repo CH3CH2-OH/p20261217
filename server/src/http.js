@@ -531,11 +531,14 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
       }
       if (req.method === 'GET' && url.pathname === '/api/admin/funloom') return send(res, 200, store.adminFunloom())
       if (req.method === 'PUT' && url.pathname === '/api/admin/funloom') {
-        const saved = store.saveFunloom(await readBody(req))
+        const saved = store.saveFunloom(await readBody(req), {
+          beforeSwitch() {
+            funloomLogin?.clearViewers?.()
+            shop?.dropPendingHolds?.()
+          },
+        })
         if (saved.switched) {
-          funloomLogin?.clearViewers?.()
           kickViewers('登录配置已切换，请重新登录')
-          shop?.dropPendingHolds?.()
           try {
             if (shop?.refresh) await shop.refresh()
           } catch {

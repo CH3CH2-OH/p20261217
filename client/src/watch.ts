@@ -232,6 +232,15 @@ async function refreshWallet() {
   const response = await fetch('/api/funloom/wallet', { headers: { 'x-chat-token': player.chatToken } })
   const body = await response.json().catch(() => ({}))
   if (!response.ok) {
+    if (response.status === 401) {
+      showGuest()
+      openLoginDialog()
+      return
+    }
+    if (body.error === 'Funloom 请求失败，请重试') {
+      showFunloomRetry()
+      return
+    }
     error.textContent = body.error || '余额暂时无法读取'
     return
   }
@@ -262,7 +271,9 @@ recharge.addEventListener('click', async () => {
     })
     funloom.recharge.openCheckoutUrl(body.checkoutUrl)
   } catch (reason) {
-    error.textContent = reason instanceof Error ? reason.message : '充值暂时无法开始'
+    const message = reason instanceof Error ? reason.message : '充值暂时无法开始'
+    if (message === 'Funloom 请求失败，请重试') showFunloomRetry()
+    else error.textContent = message
     recharge.disabled = false
   }
 })
@@ -297,7 +308,7 @@ let queuedSend = false
 let stopPlayback: (() => void) | null = null
 let playingUrl = ''
 let live = false
-let player: { id: string, nickname: string, avatarUrl: string, chatToken: string } | null = null
+let player: { id: string, nickname: string, avatarUrl: string, chatToken: string, appId?: string } | null = null
 let tierChosen = false
 let sending = false
 let outgoing: { text: string, danmaku: { tier: string, seconds: number, name: string, price: number } } | null = null
@@ -387,6 +398,11 @@ function showWatchToast(message: string) {
   if (!message) return
   watchToastQueue.push(message)
   if (!watchToastBusy) pumpWatchToast()
+}
+
+function showFunloomRetry() {
+  error.textContent = ''
+  showWatchToast('Funloom 请求失败，请重试')
 }
 
 function pumpWatchToast() {
@@ -1642,6 +1658,7 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
     if (typeof event.balance === 'number') showBalance(event.balance, event.currency)
   }
   if (event.type === 'session.replaced') {
+    showGuest()
     openKickDialog(event.message || '再其他端登陆了')
     return
   }
@@ -1660,6 +1677,8 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
     } else if (event.error === '当前没有直播') {
       error.textContent = ''
       showWatchToast('当前没有直播')
+    } else if (event.error === 'Funloom 请求失败，请重试') {
+      showFunloomRetry()
     } else {
       error.textContent = event.error || ''
     }
@@ -1751,7 +1770,7 @@ function showGuest() {
   connect()
 }
 
-function showPlayer(next: { id: string, nickname: string, avatarUrl: string, chatToken: string }) {
+function showPlayer(next: { id: string, nickname: string, avatarUrl: string, chatToken: string, appId?: string }) {
   const raw = JSON.stringify(next)
   sessionStorage.setItem(playerKey, raw)
   localStorage.setItem(playerKey, raw)
@@ -1783,7 +1802,7 @@ function storedPlayer() {
   for (const store of [localStorage, sessionStorage]) {
     try {
       const value = JSON.parse(store.getItem(playerKey) || '')
-      if (value && typeof value.id === 'string' && typeof value.chatToken === 'string') return value
+      if (value && typeof value.id === 'string' && typeof value.chatToken === 'string' && typeof value.appId === 'string') return value
     } catch {
       /* 没有已保存的登录 */
     }
@@ -2254,18 +2273,26 @@ if (!returning) {
     else location.replace('/dlm?funloom=1')
   } else {
     try {
-      const response = await fetch('/api/funloom/me', { headers: { 'x-chat-token': saved.chatToken } })
-      if (!response.ok) {
+      const config = await loginConfig()
+      if (!config?.appId || saved.appId !== config.appId) {
+        sessionStorage.removeItem(playerKey)
+        localStorage.removeItem(playerKey)
         location.replace('/dlm?funloom=1')
       } else {
-        const body = await response.json().catch(() => ({}))
-        showPlayer({
-          id: body.id || saved.id,
-          nickname: body.nickname || saved.nickname || '',
-          avatarUrl: body.avatarUrl || '',
-          chatToken: saved.chatToken,
-        })
-        await finishRecharge()
+        const response = await fetch('/api/funloom/me', { headers: { 'x-chat-token': saved.chatToken } })
+        if (!response.ok) {
+          location.replace('/dlm?funloom=1')
+        } else {
+          const body = await response.json().catch(() => ({}))
+          showPlayer({
+            id: body.id || saved.id,
+            nickname: body.nickname || saved.nickname || '',
+            avatarUrl: body.avatarUrl || '',
+            chatToken: saved.chatToken,
+            appId: saved.appId,
+          })
+          await finishRecharge()
+        }
       }
     } catch {
       location.replace('/dlm?funloom=1')

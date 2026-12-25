@@ -17,7 +17,7 @@ function mapError(error) {
   if (error?.status && error.message && !(error instanceof FunloomApiError)) return error
   if (error instanceof FunloomApiError) {
     if (error.code === 'INSUFFICIENT_DIAMONDS') return httpError(402, '余额不足，请先充值')
-    if (error.code === 'EXTERNAL_USER_NOT_LINKED' || error.code === 'FUNLOOM_USER_NOT_FOUND') return httpError(401, '请先登录')
+    if (error.code === 'EXTERNAL_USER_NOT_LINKED' || error.code === 'FUNLOOM_USER_NOT_FOUND' || error.code === 'USER_AUTHORIZATION_REQUIRED') return httpError(401, '请先登录')
   }
   return httpError(502, 'Funloom 请求失败，请重试')
 }
