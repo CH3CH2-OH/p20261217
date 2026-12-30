@@ -23,8 +23,10 @@ export async function watchStream(video, whepUrl, fetchImpl = fetch) {
   const pc = new RTCPeerConnection()
   pc.addTransceiver('video', { direction: 'recvonly' })
   pc.addTransceiver('audio', { direction: 'recvonly' })
+  const remote = new MediaStream()
   pc.ontrack = (event) => {
-    video.srcObject = event.streams[0]
+    if (event.track && !remote.getTracks().includes(event.track)) remote.addTrack(event.track)
+    video.srcObject = remote
     video.play().catch(() => {})
   }
   const offer = await pc.createOffer()
