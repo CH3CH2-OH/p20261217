@@ -164,6 +164,13 @@ function optionalSeconds(value, name) {
   return number
 }
 
+function optionalReplyLines(value, name) {
+  if (value == null || value === '') return null
+  const number = typeof value === 'number' ? value : Number(String(value).trim())
+  if (!Number.isInteger(number) || number < 0 || number > 20) throw new Error(name)
+  return number
+}
+
 function normalizeScenes(input) {
   if (input == null || input === '') return []
   if (!Array.isArray(input) || input.length > 19) throw new Error('scenes')
@@ -389,6 +396,8 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
       voiceSource: role.voiceSource || 'platform',
       startImage: role.startImage || '',
       scenes: role.scenes || [],
+      minReplyLines: role.minReplyLines ?? null,
+      maxReplyLines: role.maxReplyLines ?? null,
     }
   }
   function blankCharacter() {
@@ -598,6 +607,8 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
       idleTimeoutSeconds: input?.idleTimeoutSeconds === undefined ? (existing.idleTimeoutSeconds ?? null) : optionalSeconds(input.idleTimeoutSeconds, 'idleTimeoutSeconds'),
       idlePrompt: idle.idlePrompt,
       idleActions: idle.idleActions,
+      minReplyLines: input?.minReplyLines === undefined ? (existing.minReplyLines ?? null) : optionalReplyLines(input.minReplyLines, 'minReplyLines'),
+      maxReplyLines: input?.maxReplyLines === undefined ? (existing.maxReplyLines ?? null) : optionalReplyLines(input.maxReplyLines, 'maxReplyLines'),
     }
     if (codePoints(value.hostName) > 32) throw new Error('hostName')
     if (value.image && !coverUrl(value.image)) throw new Error('image')
@@ -608,6 +619,10 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
     if (!['auto', '9:16', '16:9'].includes(value.aspectRatio)) throw new Error('aspectRatio')
     if (!['platform', 'client'].includes(value.voiceSource)) throw new Error('voiceSource')
     if (value.startImage && value.startImage !== 'character' && !value.scenes.some((scene) => scene.id === value.startImage)) throw new Error('startImage')
+    if (value.minReplyLines != null && value.maxReplyLines != null) {
+      if (value.minReplyLines > value.maxReplyLines) throw new Error('minReplyLines')
+      if ((value.minReplyLines === 0) !== (value.maxReplyLines === 0)) throw new Error('minReplyLines')
+    }
     return value
   }
   function funloomReady(value) {
@@ -703,6 +718,8 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
         voiceSource: configured ? value.voiceSource : null,
         startImage: configured ? value.startImage : null,
         scenes: configured ? value.scenes : [],
+        minReplyLines: configured ? value.minReplyLines : null,
+        maxReplyLines: configured ? value.maxReplyLines : null,
       }
     },
     adminGuhwoo() {

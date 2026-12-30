@@ -72,6 +72,8 @@ test('session create carries the admin settings and sends the idle action after 
     startImage: 'sofa',
     scenes: [{ id: 'sofa', image: 'https://example.com/sofa.jpg', description: '沙发' }],
     extraRtmpUrls: ['rtmps://live.example.com/app/key'],
+    minReplyLines: 2,
+    maxReplyLines: 4,
   })
   assert.equal(handle.sessionId, 'sess_2')
   const body = JSON.parse(calls.find((call) => call[0] === 'POST' && String(call[1]).endsWith('/v1/live/sessions'))[2])
@@ -79,6 +81,8 @@ test('session create carries the admin settings and sends the idle action after 
   assert.equal('language' in body, false)
   assert.equal(body.max_duration_seconds, 1800)
   assert.equal(body.idle_timeout_seconds, 300)
+  assert.equal(body.min_reply_lines, 2)
+  assert.equal(body.max_reply_lines, 4)
   assert.equal(body.start_image, 'sofa')
   assert.equal(body.images.sofa.description, '沙发')
   assert.deepEqual(body.rtmp_urls, ['rtmp://203.0.113.10:1935/live/abc', 'rtmps://live.example.com/app/key'])

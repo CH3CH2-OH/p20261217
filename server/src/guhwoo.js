@@ -174,6 +174,10 @@ export function createGuhwooGateway({ fetch, connectSocket, apiBase = 'https://a
       }
       if (config.maxDurationSeconds) body.max_duration_seconds = config.maxDurationSeconds
       if (config.idleTimeoutSeconds) body.idle_timeout_seconds = config.idleTimeoutSeconds
+      if (config.minReplyLines != null && config.maxReplyLines != null) {
+        body.min_reply_lines = config.minReplyLines
+        body.max_reply_lines = config.maxReplyLines
+      }
       progress('正在创建会话')
       const created = await requestRetry(config.apiKey, 'POST', '/v1/live/sessions', body)
       const sessionId = created.session_id

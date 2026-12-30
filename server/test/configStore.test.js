@@ -434,6 +434,23 @@ test('live scenes come from later faces and ignore tools scenes', () => {
   }), /请填写形象图片/)
 })
 
+test('reply line range rejects out-of-order or non-integer values', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.saveAccountKeys({ apiKey: 'gw_live_secret' })
+  const roleId = store.createRole().roles[0].id
+  const base = {
+    hostName: '琳', image: 'https://example.com/lin.png', description: '外貌', voice: '声音', persona: '人设', gender: '女', published: true, active: true,
+  }
+  assert.throws(() => store.saveRole(roleId, { ...base, minReplyLines: 5, maxReplyLines: 2 }), /minReplyLines/)
+  assert.throws(() => store.saveRole(roleId, { ...base, minReplyLines: 1.5 }), /minReplyLines/)
+  assert.throws(() => store.saveRole(roleId, { ...base, maxReplyLines: -1 }), /maxReplyLines/)
+  assert.throws(() => store.saveRole(roleId, { ...base, minReplyLines: 0, maxReplyLines: 3 }), /minReplyLines/)
+  store.saveRole(roleId, { ...base, minReplyLines: 2, maxReplyLines: 4 })
+  assert.equal(store.roleDetail(roleId).minReplyLines, 2)
+  assert.equal(store.roleDetail(roleId).maxReplyLines, 4)
+})
+
 test('live start refuses a published role whose character picture is missing', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
   const dataDir = path.join(root, 'data')
@@ -610,6 +627,8 @@ test('each role keeps its own digital human config', () => {
     maxDurationSeconds: 120,
     idleTimeoutSeconds: 30,
     idlePrompt: '看镜头',
+    minReplyLines: 2,
+    maxReplyLines: 4,
     gender: '女', published: true,
     active: true,
   })
@@ -653,6 +672,11 @@ test('each role keeps its own digital human config', () => {
   assert.equal(detailB.maxDurationSeconds, 60)
   assert.equal(detailB.idleTimeoutSeconds, 10)
   assert.equal(detailB.idlePrompt, '挥手')
+  const detailA = store.roleDetail(roleA)
+  assert.equal(detailA.minReplyLines, 2)
+  assert.equal(detailA.maxReplyLines, 4)
+  assert.equal(store.loadOfficialGuhwoo().minReplyLines, 2)
+  assert.equal(store.loadOfficialGuhwoo().maxReplyLines, 4)
   store.activateRole(roleA)
   assert.equal(store.loadOfficialGuhwoo().hostName, '主播A')
   assert.equal(store.loadOfficialGuhwoo().aspectRatio, 'auto')
@@ -707,13 +731,19 @@ test('live configs carry the role opening line and duration limit', () => {
     voice: '温柔女声',
     openingVoice: '坐吧。今晚想聊些什么？',
     maxDurationSeconds: 120,
+    minReplyLines: 3,
+    maxReplyLines: 3,
     gender: '女', published: true, active: true,
     faces: [{ name: '差分1', image: 'data:image/png;base64,aGVsbG8=', opening: true }],
   })
   assert.equal(store.loadOfficialGuhwoo().openingVoice, '坐吧。今晚想聊些什么？')
   assert.equal(store.loadOfficialGuhwoo().maxDurationSeconds, 120)
+  assert.equal(store.loadOfficialGuhwoo().minReplyLines, 3)
+  assert.equal(store.loadOfficialGuhwoo().maxReplyLines, 3)
   assert.equal(store.roleTestConfig(roleId).openingVoice, '坐吧。今晚想聊些什么？')
   assert.equal(store.roleTestConfig(roleId).maxDurationSeconds, 120)
+  assert.equal(store.roleTestConfig(roleId).minReplyLines, 3)
+  assert.equal(store.roleTestConfig(roleId).maxReplyLines, 3)
 })
 
 test('reaching the role duration limit holds the current live window', () => {

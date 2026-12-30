@@ -1484,6 +1484,8 @@ function roleBrainInput() { return document.querySelector<HTMLSelectElement>('#r
 function roleAspectInput() { return document.querySelector<HTMLSelectElement>('#role-aspect')! }
 function roleDurationInput() { return document.querySelector<HTMLInputElement>('#role-duration')! }
 function roleIdleTimeoutInput() { return document.querySelector<HTMLInputElement>('#role-idle-timeout')! }
+function roleMinReplyLinesInput() { return document.querySelector<HTMLInputElement>('#role-min-reply-lines')! }
+function roleMaxReplyLinesInput() { return document.querySelector<HTMLInputElement>('#role-max-reply-lines')! }
 function roleIdlePromptInput() { return document.querySelector<HTMLTextAreaElement>('#role-idle-prompt')! }
 
 function openingEditorFace() {
@@ -1730,6 +1732,8 @@ async function openRole(id: string) {
   roleAspectInput().value = role.aspectRatio === '9:16' || role.aspectRatio === '16:9' ? role.aspectRatio : 'auto'
   roleDurationInput().value = role.maxDurationSeconds ? String(role.maxDurationSeconds) : ''
   roleIdleTimeoutInput().value = role.idleTimeoutSeconds ? String(role.idleTimeoutSeconds) : ''
+  roleMinReplyLinesInput().value = role.minReplyLines != null ? String(role.minReplyLines) : ''
+  roleMaxReplyLinesInput().value = role.maxReplyLines != null ? String(role.maxReplyLines) : ''
   roleIdlePromptInput().value = idleField(role)
   ;(document.querySelector<HTMLInputElement>('#role-auto-switch')!).checked = role.autoSwitch !== false
   document.querySelector<HTMLSelectElement>('#role-auto-cooldown')!.value = cooldownChoice(role.autoSwitchCooldown)
@@ -1790,6 +1794,8 @@ function roleSnapshot() {
     aspectRatio: roleAspectInput().value,
     maxDurationSeconds: roleDurationInput().value,
     idleTimeoutSeconds: roleIdleTimeoutInput().value,
+    minReplyLines: roleMinReplyLinesInput().value,
+    maxReplyLines: roleMaxReplyLinesInput().value,
     idlePrompt: roleIdlePromptInput().value,
     boundary: roleBoundaryInput().value.trim(),
     autoSwitch: document.querySelector<HTMLInputElement>('#role-auto-switch')!.checked,
@@ -1937,6 +1943,8 @@ async function saveRoleCard(published: boolean) {
     aspectRatio: roleAspectInput().value,
     maxDurationSeconds: roleDurationInput().value,
     idleTimeoutSeconds: roleIdleTimeoutInput().value,
+    minReplyLines: roleMinReplyLinesInput().value,
+    maxReplyLines: roleMaxReplyLinesInput().value,
     idlePrompt: roleIdlePromptInput().value,
     boundary: roleBoundaryInput().value.trim(),
     autoSwitch: document.querySelector<HTMLInputElement>('#role-auto-switch')!.checked,
