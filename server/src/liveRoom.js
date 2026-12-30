@@ -31,7 +31,7 @@ function configured(config) {
 }
 
 function emptyMonitor() {
-  return { whepUrl: null, rtmp: [], warning: null, billedSeconds: null, image: null }
+  return { whepUrl: null, rtmp: [], warning: null, billedSeconds: null, image: null, sessionStatus: null, minReplyLines: null, maxReplyLines: null }
 }
 
 export function createLiveRoom({ openSession, now = () => Date.now(), schedule = (fn, ms) => setTimeout(fn, ms), cancel = (id) => clearTimeout(id), wait = (ms) => new Promise((resolve) => schedule(resolve, ms)), dialoguePolicy = 'latest', hostName = () => '', onRead = async () => {}, onReturn = () => {}, onSettled = null, playbackPath = '/media/live.flv', onSession = () => {}, onSessionReleased = () => {}, faceRules = () => null }) {
@@ -70,7 +70,7 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
       }
       replySpoken = false
       if (!['blue', 'green', 'yellow', 'red'].includes(line.tier)) await onRead(line)
-      await handle.userText(line.text, speakableNickname(line.nickname))
+      await handle.userText(line.text, speakableNickname(line.nickname), line.id)
       pendingRound = { viewerText: String(line.text || ''), replyText: '' }
     },
     onReturn,
@@ -93,7 +93,7 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
     }
   }
   function publicState() {
-    return { status, sessionId, playbackUrl: status === 'live' ? playbackPath : null, caption, replyTo: caption ? replying : null, chats, stages, stage: stages.at(-1)?.text || '' }
+    return { status, sessionId, whepUrl: monitor.whepUrl, playbackUrl: status === 'live' ? playbackPath : null, caption, replyTo: caption ? replying : null, chats, stages, stage: stages.at(-1)?.text || '' }
   }
   function reset(released = false) {
     const ended = sessionId
@@ -162,6 +162,7 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
     if (event.type === 'error') return String(event.message || event.error || 'SDK 返回错误')
     if (event.type === 'session.closed') return event.reason ? `会话已关闭 ${event.reason}` : '会话已关闭'
     if (event.type === 'segment.started') return '画面开始播出'
+    if (event.type === 'segment.accepted') return '台词已入队'
     if (event.type === 'idle.accepted') return '待机动作已就绪'
     return `SDK ${event.type}`
   }
@@ -187,12 +188,15 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
         if (info) {
           if (info.billedSeconds != null) monitor.billedSeconds = info.billedSeconds
           if (info.image) monitor.image = info.image
+          if (info.status != null) monitor.sessionStatus = info.status
+          if (info.minReplyLines != null) monitor.minReplyLines = info.minReplyLines
+          if (info.maxReplyLines != null) monitor.maxReplyLines = info.maxReplyLines
           if (Array.isArray(info.rtmp)) {
             monitor.rtmp = info.rtmp.map((item) => ({ index: item.index, host: item.host, state: item.state, error: item.error || null }))
           }
         }
       }
-      return { ...publicState(), whepUrl: monitor.whepUrl, rtmp: monitor.rtmp, warning: monitor.warning, billedSeconds: monitor.billedSeconds, image: monitor.image }
+      return { ...publicState(), whepUrl: monitor.whepUrl, rtmp: monitor.rtmp, warning: monitor.warning, billedSeconds: monitor.billedSeconds, image: monitor.image, sessionStatus: monitor.sessionStatus, minReplyLines: monitor.minReplyLines, maxReplyLines: monitor.maxReplyLines }
     },
     subscribe(listener) {
       listeners.add(listener)
@@ -238,6 +242,7 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
               holdCaption(speechHoldMs(event) || captionFallbackMs)
             } else if (event.type === 'segment.ended') {
               if (caption) holdCaption(captionGraceMs)
+              if (event.status !== 'completed') return
               if (pendingRound && director && handle) {
                 const next = director.finishRound(pendingRound)
                 pendingRound = null
@@ -250,6 +255,8 @@ export function createLiveRoom({ openSession, now = () => Date.now(), schedule =
                   }
                 }
               }
+            } else if (event.type === 'segment.accepted') {
+              // 已入队回执：仅记录阶段状态，不推进切图或重复提交
             } else if (event.type === 'session.warning' && event.warning === 'expiring') {
               emit({ type: 'session.warning', warning: 'expiring' })
             } else if (event.type === 'session.closed') {

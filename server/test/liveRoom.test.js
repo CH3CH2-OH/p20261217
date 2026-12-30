@@ -316,7 +316,7 @@ test('live controls are rejected while idle and forwarded while live', async () 
   assert.deepEqual(sent, [{ type: 'cancel' }])
 })
 
-test('direct watch details stay on the admin state', async () => {
+test('whepUrl is exposed publicly while admin-only details stay on the admin state', async () => {
   let listener
   const room = createLiveRoom({
     openSession: async () => ({
@@ -325,7 +325,7 @@ test('direct watch details stay on the admin state', async () => {
       ready: async () => {},
       userText: async () => {},
       command() {},
-      sessionInfo: async () => ({ billedSeconds: 3, image: 'sofa', rtmp: null }),
+      sessionInfo: async () => ({ status: 'live', billedSeconds: 3, image: 'sofa', rtmp: null, minReplyLines: 2, maxReplyLines: 4 }),
       subscribe: (fn) => { listener = fn; return () => {} },
       close: async () => {},
     }),
@@ -333,11 +333,14 @@ test('direct watch details stay on the admin state', async () => {
   await room.start(config)
   listener({ type: 'rtmp.status', index: 0, host: 'live.example', state: 'live' })
   listener({ type: 'session.warning', warning: 'stall', seconds: 2 })
-  assert.equal(room.getState().whepUrl, undefined)
+  assert.equal(room.getState().whepUrl, 'https://play.example/whep')
   const admin = await room.adminState()
   assert.equal(admin.whepUrl, 'https://play.example/whep')
   assert.equal(admin.billedSeconds, 3)
   assert.equal(admin.image, 'sofa')
+  assert.equal(admin.sessionStatus, 'live')
+  assert.equal(admin.minReplyLines, 2)
+  assert.equal(admin.maxReplyLines, 4)
   assert.equal(admin.warning, '画面停顿 2 秒')
   assert.equal(admin.rtmp[0].host, 'live.example')
 })
@@ -510,7 +513,7 @@ test('the reply caption hides after the host finishes answering that danmaku', a
   listener({ type: 'speech.started', say: 'Or am I the only one performing here tonight?', start: 2, end: 5 })
   await time.advance(2999)
   assert.equal(room.getState().caption, 'Or am I the only one performing here tonight?')
-  listener({ type: 'segment.ended' })
+  listener({ type: 'segment.ended', status: 'completed' })
   await time.advance(599)
   assert.equal(room.getState().caption, 'Or am I the only one performing here tonight?')
   await time.advance(1)
@@ -585,6 +588,41 @@ test('named face switch is sent after the reply ends', async () => {
   })
   await room.chat(player, '请站起来')
   listener({ type: 'speech.started', say: '我站起来了', start: 0, end: 1 })
+  listener({ type: 'segment.ended', status: 'completed' })
+  assert.deepEqual(commands, [{ type: 'image', image: 'face2' }])
+})
+
+test('segment.ended only switches the face when completed; accepted only logs a stage', async () => {
+  const commands = []
+  let listener
+  const room = createLiveRoom({
+    dialoguePolicy: 'reading',
+    openSession: async () => ({
+      sessionId: 'sess_partial',
+      ready: async () => {},
+      userText: async () => {},
+      command: (message) => commands.push(message),
+      subscribe: (fn) => { listener = fn; return () => {} },
+      close: async () => {},
+    }),
+  })
+  await room.start({
+    ...config,
+    faceRules: {
+      autoSwitch: true,
+      autoSwitchCooldown: 2,
+      voiceSource: 'platform',
+      faces: [
+        { id: 'face1', name: '坐下', opening: true, targets: ['face2'], condition: '', maxRounds: '不限' },
+        { id: 'face2', name: '站起来', opening: false, targets: ['face1'], condition: '', maxRounds: '不限' },
+      ],
+    },
+  })
+  await room.chat(player, '请站起来')
+  listener({ type: 'speech.started', say: '我站起来了', start: 0, end: 1 })
+  listener({ type: 'segment.accepted' })
+  listener({ type: 'segment.ended', status: 'failed' })
+  assert.deepEqual(commands, [])
   listener({ type: 'segment.ended', status: 'completed' })
   assert.deepEqual(commands, [{ type: 'image', image: 'face2' }])
 })

@@ -263,7 +263,11 @@
         </section>
       </div>
       <div id="panel-room" role="tabpanel" hidden>
-        <section class="room-board">
+        <div class="tabs subtabs" role="tablist">
+          <button type="button" id="tab-room-settings" role="tab" aria-selected="true" aria-controls="panel-room-settings">设置</button>
+          <button type="button" id="tab-room-query" role="tab" aria-selected="false" aria-controls="panel-room-query">查询</button>
+        </div>
+        <section id="panel-room-settings" role="tabpanel" class="room-board">
           <div class="room-head">
             <h2>直播间设置</h2>
             <div class="room-zone">
@@ -321,6 +325,26 @@
             <h3>手动停播</h3>
             <p>结束本场。本时段暂停自动开播，手动开播或进入下一排期时段后恢复。</p>
           </section>
+        </section>
+        <section id="panel-room-query" role="tabpanel" class="room-board" hidden>
+          <div class="room-head">
+            <h2>会话查询</h2>
+            <div class="room-live-actions">
+              <button type="button" id="room-query-refresh">刷新查询</button>
+            </div>
+          </div>
+          <dl class="room-query-list" id="room-query-list">
+            <div><dt>会话 ID</dt><dd id="room-query-id">—</dd></div>
+            <div><dt>状态</dt><dd id="room-query-status">—</dd></div>
+            <div><dt>回复范围</dt><dd id="room-query-reply">—</dd></div>
+            <div><dt>计费秒数</dt><dd id="room-query-billed">—</dd></div>
+            <div><dt>开播时间</dt><dd id="room-query-started">—</dd></div>
+            <div><dt>已播时长</dt><dd id="room-query-elapsed">—</dd></div>
+          </dl>
+          <p class="mask" id="room-query-empty">当前没有进行中的会话</p>
+          <h3 class="room-query-history-title">历史场次</h3>
+          <ul id="room-query-records" class="room-query-records"></ul>
+          <p class="mask" id="room-query-records-empty">还没有历史场次</p>
         </section>
       </div>
       <div id="panel-basic" role="tabpanel" hidden>

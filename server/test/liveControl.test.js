@@ -8,14 +8,14 @@ test('a segment keeps the line, action and duration', () => {
     say: ' 欢迎来到直播间 ',
     prompt: '她微笑着挥手',
     seconds: 5,
-    endImage: 'sofa',
+    lastFrame: 'sofa',
     policy: 'interrupt',
   })
   assert.equal(message.type, 'segment')
   assert.equal(message.say, '欢迎来到直播间')
   assert.equal(message.prompt, '她微笑着挥手')
   assert.equal(message.seconds, 5)
-  assert.equal(message.end_image, 'sofa')
+  assert.equal(message.last_frame, 'sofa')
   assert.equal(message.policy, 'interrupt')
   assert.match(message.id, /^s-/)
 })

@@ -90,6 +90,33 @@ test('session create carries the admin settings and sends the idle action after 
   assert.deepEqual(sent, [{ type: 'idle', prompt: '她看向镜头' }])
 })
 
+test('sessionInfo reads status, reply range and billed seconds', async () => {
+  const calls = []
+  const gateway = createGuhwooGateway({
+    apiBase: 'https://api.guhwoo.com',
+    fetch: async (url, options = {}) => {
+      calls.push([options.method || 'GET', url])
+      if (String(url).startsWith('https://example.com/')) {
+        return { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => new Uint8Array([1]).buffer }
+      }
+      if (url.endsWith('/v1/live/assets') && options.method === 'POST') return json(200, { asset_id: 'asset_1' })
+      if (url.endsWith('/v1/live/sessions') && options.method === 'POST') return json(201, { session_id: 'sess_q', control_url: 'wss://api.guhwoo.com/control' })
+      if (url.includes('/v1/live/sessions/sess_q')) {
+        return json(200, { status: 'live', billed_seconds: 120, min_reply_lines: 2, max_reply_lines: 4, image: 'character', rtmp: [{ index: 0, host: 'live.example', state: 'live' }] })
+      }
+      return json(200, {})
+    },
+    connectSocket: () => ({ send() {}, close() {}, onMessage(fn) { fn(JSON.stringify({ type: 'session.ready' })) }, onClose() {} }),
+  })
+  const handle = await gateway.openSession(savedConfig())
+  const info = await handle.sessionInfo()
+  assert.equal(info.status, 'live')
+  assert.equal(info.billedSeconds, 120)
+  assert.equal(info.minReplyLines, 2)
+  assert.equal(info.maxReplyLines, 4)
+  assert.equal(info.rtmp[0].state, 'live')
+})
+
 test('session ready speaks the saved opening line', async () => {
   const sent = []
   const gateway = createGuhwooGateway({
@@ -113,6 +140,37 @@ test('session ready speaks the saved opening line', async () => {
   })
   await gateway.openSession({ ...savedConfig(), openingVoice: '坐吧。今晚想聊些什么？' })
   assert.deepEqual(sent, [{ type: 'segment', id: 'opening', say: '坐吧。今晚想聊些什么？' }])
+})
+
+test('user_text carries the unique message id and generates one when missing', async () => {
+  const sent = []
+  const gateway = createGuhwooGateway({
+    apiBase: 'https://api.guhwoo.com',
+    fetch: async (url) => {
+      if (url === 'https://example.com/a.png') {
+        return { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => new Uint8Array([1]).buffer }
+      }
+      if (url.endsWith('/v1/live/assets')) return json(200, { asset_id: 'asset_u' })
+      if (url.endsWith('/v1/live/sessions')) return json(201, { session_id: 'sess_u', control_url: 'wss://api.guhwoo.com/control' })
+      return json(200, {})
+    },
+    connectSocket: () => ({
+      send(text) { sent.push(JSON.parse(text)) },
+      close() {},
+      onMessage(fn) { fn(JSON.stringify({ type: 'session.ready' })) },
+      onClose() {},
+    }),
+  })
+  const handle = await gateway.openSession(savedConfig())
+  handle.userText('你好', '甲', 'msg-001')
+  handle.userText('再聊一句', '乙')
+  assert.equal(sent[0].type, 'user_text')
+  assert.equal(sent[0].id, 'msg-001')
+  assert.equal(sent[0].text, '你好')
+  assert.equal(sent[0].name, '甲')
+  assert.equal(typeof sent[1].id, 'string')
+  assert.notEqual(sent[1].id, '')
+  assert.notEqual(sent[1].id, sent[0].id)
 })
 
 test('session create sends male or female gender to Guhwoo', async () => {

@@ -1069,20 +1069,38 @@ export function createConfigStore({ dataDir, projectRoot, now = () => new Date()
       syncActiveAccount(catalog)
       return true
     },
-    beginBroadcast(now = new Date()) {
+    beginBroadcast(now = new Date(), meta = {}) {
       if (openBroadcast) return
-      openBroadcast = { startedAt: now.toISOString() }
+      openBroadcast = {
+        startedAt: now.toISOString(),
+        sessionId: text(meta.sessionId),
+        hostName: text(meta.hostName),
+        roleId: text(meta.roleId),
+      }
     },
     finishBroadcast(now = new Date(), stats = {}) {
       if (!openBroadcast) return null
       const seconds = Math.max(0, Math.round((now.getTime() - new Date(openBroadcast.startedAt).getTime()) / 1000))
       const viewers = Number.isInteger(stats.viewers) && stats.viewers > 0 ? stats.viewers : 0
       const chats = Number.isInteger(stats.chats) && stats.chats > 0 ? stats.chats : 0
-      const record = { startedAt: openBroadcast.startedAt, endedAt: now.toISOString(), seconds, viewers, chats }
+      const record = {
+        startedAt: openBroadcast.startedAt,
+        endedAt: now.toISOString(),
+        seconds,
+        sessionId: openBroadcast.sessionId,
+        hostName: openBroadcast.hostName,
+        roleId: openBroadcast.roleId,
+        viewers,
+        chats,
+      }
       const records = [record, ...this.broadcastRecords()].slice(0, 20)
       writeJsonAtomic(broadcastFile, records)
       openBroadcast = null
       return record
+    },
+    openBroadcastState() {
+      if (!openBroadcast) return null
+      return { ...openBroadcast }
     },
     broadcastRecords() {
       const value = readJson(broadcastFile, [])

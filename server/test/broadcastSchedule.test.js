@@ -309,6 +309,55 @@ test('plans record replay only when the flag is true', () => {
   assert.equal(opened.recordReplay, true)
 })
 
+test('admin live query exposes history records and current open session', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.beginBroadcast(new Date('2026-12-18T02:45:00Z'), { sessionId: 'sess-hist', hostName: '主播小晚', roleId: 'role-a' })
+  store.finishBroadcast(new Date('2026-12-18T02:47:00Z'), { viewers: 3, chats: 1 })
+  store.beginBroadcast(new Date('2026-12-18T03:00:00Z'), { sessionId: 'sess-open', hostName: '主播小晚', roleId: 'role-a' })
+  const base = await listen(createApp({
+    store,
+    adminToken: 'secret',
+    allowedOrigins: ['http://localhost:5173'],
+    room: {
+      getState: () => ({ status: 'live', sessionId: 'sess-open', playbackUrl: null }),
+      adminState: async () => ({ status: 'live', sessionId: 'sess-open' }),
+    },
+    voices: async () => [],
+    adminUsers: adminUsersFor(root),
+  }))
+  const { headers } = await adminLogin(base)
+  const body = await (await fetch(base + '/api/admin/live', { headers })).json()
+  assert.equal(body.records[0].sessionId, 'sess-hist')
+  assert.equal(body.records[0].seconds, 120)
+  assert.equal(body.current.sessionId, 'sess-open')
+  assert.equal(body.current.startedAt, '2026-12-18T03:00:00.000Z')
+})
+
+test('broadcast records persist session id, host, role and start/end times', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'))
+  const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
+  store.beginBroadcast(new Date('2026-12-18T02:45:00Z'), {
+    sessionId: 'sess-123',
+    hostName: '主播小晚',
+    roleId: 'role-a',
+  })
+  const open = store.openBroadcastState()
+  assert.equal(open.sessionId, 'sess-123')
+  assert.equal(open.hostName, '主播小晚')
+  assert.equal(open.roleId, 'role-a')
+  assert.equal(open.startedAt, '2026-12-18T02:45:00.000Z')
+  const record = store.finishBroadcast(new Date('2026-12-18T02:47:00Z'), { viewers: 4, chats: 2 })
+  assert.equal(record.seconds, 120)
+  assert.equal(record.sessionId, 'sess-123')
+  assert.equal(record.hostName, '主播小晚')
+  assert.equal(record.roleId, 'role-a')
+  assert.equal(record.startedAt, '2026-12-18T02:45:00.000Z')
+  assert.equal(record.endedAt, '2026-12-18T02:47:00.000Z')
+  assert.equal(store.openBroadcastState(), null)
+  assert.equal(store.broadcastRecords()[0].sessionId, 'sess-123')
+})
+
 test('scheduler starts a due override and does not restart a skipped plan', () => {
   const override = { source: 'role', roleId: 'rolec', startAt: '2026-12-21T09:00', endAt: '2026-12-21T10:00' }
   const schedule = {

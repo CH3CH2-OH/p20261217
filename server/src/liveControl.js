@@ -66,7 +66,8 @@ export function buildLiveControl(input) {
     if (prompt) message.prompt = prompt
     const seconds = secondsOf(input.seconds)
     if (seconds) message.seconds = seconds.length === 1 ? seconds[0] : seconds
-    if (text(input.endImage)) message.end_image = sceneId(input.endImage)
+    const lastFrame = text(input.lastFrame || input.endImage)
+    if (lastFrame) message.last_frame = sceneId(lastFrame)
     const policy = text(input.policy) || 'append'
     if (policy !== 'append' && policy !== 'interrupt') throw httpError(400, '不支持的临场操作')
     message.policy = policy

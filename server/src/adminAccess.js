@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import net from 'node:net'
 import { readJson, writeJsonAtomic } from './atomicJson.js'
+import { isPrivateHost } from './origins.js'
 
 export function normalizeAdminIp(value) {
   const ip = String(value || '').trim()
@@ -24,7 +25,7 @@ function fail(message) {
   throw Object.assign(new Error(message), { status: 400 })
 }
 
-export function createAdminAccess({ file, randomPath = defaultPath }) {
+export function createAdminAccess({ file, randomPath = defaultPath, allowPrivateLan = false }) {
   function read() {
     const raw = readJson(file, null)
     const savedPath = typeof raw?.path === 'string' && /^\/m\/[0-9a-f]{24}$/.test(raw.path) ? raw.path : ''
@@ -50,7 +51,9 @@ export function createAdminAccess({ file, randomPath = defaultPath }) {
     },
     allowed(ip) {
       const value = normalizeAdminIp(ip)
-      return isLocalAdminIp(value) || read().allowIps.includes(value)
+      if (isLocalAdminIp(value)) return true
+      if (read().allowIps.includes(value)) return true
+      return allowPrivateLan && isPrivateHost(value)
     },
     saveAllowIps(allowIps, currentIp) {
       if (!Array.isArray(allowIps)) fail('请填写 IP')

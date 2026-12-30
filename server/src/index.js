@@ -36,7 +36,7 @@ import { createViewerActivity } from './viewerActivity.js'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
 const adminUsers = createAdminUsers({ file: path.join(root, 'data', 'adminUsers.json') })
-const adminAccess = createAdminAccess({ file: path.join(root, 'data', 'adminAccess.json') })
+const adminAccess = createAdminAccess({ file: path.join(root, 'data', 'adminAccess.json'), allowPrivateLan: process.env.LIVE_ADMIN_ALLOW_LAN === '1' })
 const adminLockout = createAdminLockout()
 const adminLoginLogs = createAdminLoginLogs({ file: path.join(root, 'data', 'adminLoginLogs.json') })
 const adminActionLogs = createAdminActionLogs({ file: path.join(root, 'data', 'adminActionLogs.json') })
@@ -202,7 +202,12 @@ room.subscribe((event) => {
     broadcastOpen = true
     broadcastStartedAt = Date.now()
     resetSessionStats()
-    store.beginBroadcast(new Date())
+    const currentState = room.getState()
+    store.beginBroadcast(new Date(), {
+      sessionId: currentState.sessionId || '',
+      hostName: store.publicGuhwoo().hostName || '',
+      roleId: store.activeRoleId() || '',
+    })
     capturePeak()
     if (shouldCaptureOverlay()) {
       overlayCapture.start({ streamKey: store.loadGuhwoo().streamKey, startedAt: broadcastStartedAt })

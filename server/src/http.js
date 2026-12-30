@@ -569,6 +569,8 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
       if (req.method === 'GET' && url.pathname === '/api/admin/live') {
         const source = 'role'
         const state = await room.adminState()
+        const records = store.broadcastRecords()
+        const current = store.openBroadcastState()
         const snapshot = source === 'role' ? liveStatus?.read?.() : null
         if (snapshot && (state.status === 'starting' || state.status === 'live')) {
           return send(res, 200, {
@@ -578,9 +580,11 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
             stage: snapshot.stage,
             stages: snapshot.stages,
             source,
+            records,
+            current,
           })
         }
-        return send(res, 200, { ...state, source })
+        return send(res, 200, { ...state, source, records, current })
       }
       if (req.method === 'GET' && url.pathname === '/api/admin/funloom') return send(res, 200, store.adminFunloom())
       if (req.method === 'PUT' && url.pathname === '/api/admin/funloom') {

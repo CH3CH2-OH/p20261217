@@ -37,6 +37,21 @@ test('localhost is always allowed and listed remote ips are allowed', () => {
   assert.equal(access.allowed('198.51.100.4'), false)
 })
 
+test('allowPrivateLan keeps public remote ips blocked but permits private lan addresses', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-access-lan-'))
+  const file = path.join(root, 'adminAccess.json')
+  const access = createAdminAccess({ file, randomPath: () => '/m/aaaaaaaaaaaaaaaaaaaaaaaa', allowPrivateLan: true })
+  assert.equal(access.allowed('192.168.10.155'), true)
+  assert.equal(access.allowed('10.0.0.8'), true)
+  assert.equal(access.allowed('172.16.4.2'), true)
+  assert.equal(access.allowed('::ffff:192.168.1.20'), true)
+  assert.equal(access.allowed('203.0.113.8'), false)
+
+  const strict = createAdminAccess({ file, randomPath: () => '/m/aaaaaaaaaaaaaaaaaaaaaaaa' })
+  assert.equal(strict.allowed('192.168.10.155'), false)
+  assert.equal(strict.allowed('203.0.113.8'), false)
+})
+
 test('saving allow ips rejects invalid values and refuses to drop the current remote ip', () => {
   const { access } = start()
   access.saveAllowIps(['203.0.113.8'], '127.0.0.1')

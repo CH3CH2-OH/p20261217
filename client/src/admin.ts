@@ -2099,6 +2099,115 @@ function idleField(guhwoo: { idlePrompt?: string, idleActions?: { prompt: string
   return guhwoo.idlePrompt || ''
 }
 
+type QueryRecord = {
+  startedAt: string
+  endedAt: string
+  seconds: number
+  sessionId?: string
+  hostName?: string
+  roleId?: string
+}
+type RoomQueryInfo = {
+  sessionId?: string
+  sessionStatus?: string | null
+  minReplyLines?: number | null
+  maxReplyLines?: number | null
+  billedSeconds?: number | null
+  startedAt?: string | null
+  records?: QueryRecord[]
+}
+
+const roomStatusText: Record<string, string> = { idle: '未开播', starting: '正在开播', live: '直播中', closing: '正在结束' }
+
+function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return '—'
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function formatDuration(seconds: number | null | undefined): string {
+  const total = Math.max(0, Math.floor(Number.isFinite(Number(seconds)) ? Number(seconds) : 0))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+function captureRoomQuery(state: Record<string, unknown>) {
+  const current = state.current && typeof state.current === 'object' ? state.current as Record<string, unknown> : null
+  const records = Array.isArray(state.records) ? (state.records as QueryRecord[]) : []
+  roomQueryInfo = {
+    sessionId: typeof state.sessionId === 'string' && state.sessionId
+      ? state.sessionId
+      : typeof current?.sessionId === 'string' ? current.sessionId : '',
+    sessionStatus: state.sessionStatus ?? null,
+    minReplyLines: state.minReplyLines ?? null,
+    maxReplyLines: state.maxReplyLines ?? null,
+    billedSeconds: state.billedSeconds ?? null,
+    startedAt: current && typeof current.startedAt === 'string' ? current.startedAt : null,
+    records,
+  }
+  paintRoomQuery()
+}
+
+function paintQueryRecords() {
+  const records = roomQueryInfo.records || []
+  roomQueryRecordsEmpty.hidden = records.length > 0
+  roomQueryRecords.hidden = records.length === 0
+  roomQueryRecords.textContent = ''
+  for (const record of records) {
+    const li = document.createElement('li')
+    const head = document.createElement('div')
+    head.className = 'room-query-record-head'
+    head.textContent = `${formatDateTime(record.startedAt)} ~ ${formatDateTime(record.endedAt)} · 时长 ${formatDuration(record.seconds)}`
+    const meta = [record.hostName, record.sessionId].filter(Boolean).join(' · ')
+    const sub = document.createElement('div')
+    sub.className = 'room-query-record-sub'
+    sub.textContent = meta || '—'
+    li.append(head, sub)
+    roomQueryRecords.append(li)
+  }
+}
+
+function paintRoomQuery() {
+  const onAir = roomLiveStatus === 'live' || roomLiveStatus === 'starting'
+  const has = Boolean(roomQueryInfo.sessionId) && onAir
+  roomQueryEmpty.hidden = has
+  roomQueryList.hidden = !has
+  roomQueryId.textContent = roomQueryInfo.sessionId || '—'
+  const remote = roomQueryInfo.sessionStatus
+  roomQueryStatus.textContent = typeof remote === 'string' && remote ? remote : (roomStatusText[roomLiveStatus] || roomLiveStatus)
+  const min = roomQueryInfo.minReplyLines
+  const max = roomQueryInfo.maxReplyLines
+  roomQueryReply.textContent = (min == null && max == null) ? '默认策略' : (min === 0 && max === 0 ? '默认策略' : `${min ?? '—'} ~ ${max ?? '—'} 句`)
+  roomQueryBilled.textContent = roomQueryInfo.billedSeconds != null ? `${roomQueryInfo.billedSeconds} 秒` : '—'
+  roomQueryStarted.textContent = formatDateTime(roomQueryInfo.startedAt)
+  if (has && roomQueryInfo.startedAt) {
+    const elapsed = Math.max(0, Math.round((Date.now() - Date.parse(roomQueryInfo.startedAt)) / 1000))
+    roomQueryElapsed.textContent = formatDuration(elapsed)
+  } else {
+    roomQueryElapsed.textContent = '—'
+  }
+  paintQueryRecords()
+}
+
+async function refreshRoomQuery() {
+  const state = await client().liveAdmin().catch(() => null)
+  if (!state) return
+  captureRoomQuery(state)
+}
+
+function showRoomPanel(name: 'settings' | 'query') {
+  panelRoomSettings.hidden = name !== 'settings'
+  panelRoomQuery.hidden = name !== 'query'
+  tabRoomSettings.setAttribute('aria-selected', String(name === 'settings'))
+  tabRoomQuery.setAttribute('aria-selected', String(name === 'query'))
+  if (name === 'query') refreshRoomQuery().catch(() => {})
+}
+
 async function refreshLive() {
   const state = await client().liveAdmin().catch(() => fetch('/api/live').then((response) => response.json()))
   const publicLive = await fetch('/api/live').then((response) => response.json()).catch(() => ({}))
@@ -2107,6 +2216,7 @@ async function refreshLive() {
   roomLiveSource = 'role'
   roomLiveStages = Array.isArray(state.stages) ? state.stages : (Array.isArray(publicLive.stages) ? publicLive.stages : [])
   roomLiveStage = state.stage || publicLive.stage || roomLiveStages.at(-1)?.text || ''
+  captureRoomQuery(state)
   roomSchedule = await client().getSchedule().catch(() => roomSchedule)
   paintRoomLive()
   if (roomLiveStatus === 'starting' || roomLiveStatus === 'live') {
@@ -2228,6 +2338,21 @@ const roomZoneNote = document.querySelector<HTMLElement>('#room-zone-note')!
 const roomFilterKind = document.querySelector<HTMLSelectElement>('#room-filter-kind')!
 const roomFilterRole = document.querySelector<HTMLSelectElement>('#room-filter-role')!
 const roomFilterStatus = document.querySelector<HTMLSelectElement>('#room-filter-status')!
+const tabRoomSettings = document.querySelector<HTMLButtonElement>('#tab-room-settings')!
+const panelRoomSettings = document.querySelector<HTMLElement>('#panel-room-settings')!
+const tabRoomQuery = document.querySelector<HTMLButtonElement>('#tab-room-query')!
+const panelRoomQuery = document.querySelector<HTMLElement>('#panel-room-query')!
+const roomQueryRefresh = document.querySelector<HTMLButtonElement>('#room-query-refresh')!
+const roomQueryList = document.querySelector<HTMLElement>('#room-query-list')!
+const roomQueryId = document.querySelector<HTMLElement>('#room-query-id')!
+const roomQueryStatus = document.querySelector<HTMLElement>('#room-query-status')!
+const roomQueryReply = document.querySelector<HTMLElement>('#room-query-reply')!
+const roomQueryBilled = document.querySelector<HTMLElement>('#room-query-billed')!
+const roomQueryStarted = document.querySelector<HTMLElement>('#room-query-started')!
+const roomQueryElapsed = document.querySelector<HTMLElement>('#room-query-elapsed')!
+const roomQueryRecords = document.querySelector<HTMLElement>('#room-query-records')!
+const roomQueryRecordsEmpty = document.querySelector<HTMLElement>('#room-query-records-empty')!
+const roomQueryEmpty = document.querySelector<HTMLElement>('#room-query-empty')!
 const roomDialog = document.querySelector<HTMLDialogElement>('#room-dialog')!
 const roomDialogForm = document.querySelector<HTMLFormElement>('#room-dialog-form')!
 const roomDialogTitle = document.querySelector<HTMLElement>('#room-dialog-title')!
@@ -2241,6 +2366,7 @@ let roomLiveSource = 'role'
 let roomActionPending = ''
 let roomLiveStages: { text?: string }[] = []
 let roomLiveStage = ''
+let roomQueryInfo: RoomQueryInfo = {}
 let roomStagePoll = 0
 let roomZonePick = 'Asia/Shanghai'
 let roomDialogMode = ''
@@ -2355,6 +2481,7 @@ async function pollRoomLiveStages() {
     roomLiveSource = 'role'
     roomLiveStages = Array.isArray(state.stages) ? state.stages : roomLiveStages
     roomLiveStage = state.stage || roomLiveStages.at(-1)?.text || roomLiveStage
+    captureRoomQuery(state)
     paintRoomLive()
   }
   await tick()
@@ -2803,6 +2930,9 @@ document.querySelector<HTMLButtonElement>('#room-zone-save')!.addEventListener('
 })
 for (const filter of [roomFilterKind, roomFilterRole, roomFilterStatus]) filter.addEventListener('change', renderRoomPlans)
 document.querySelector<HTMLButtonElement>('#room-add')!.addEventListener('click', () => openPlanEditor())
+tabRoomSettings.addEventListener('click', () => showRoomPanel('settings'))
+tabRoomQuery.addEventListener('click', () => showRoomPanel('query'))
+roomQueryRefresh.addEventListener('click', () => refreshRoomQuery().catch(() => {}))
 roomStart.addEventListener('click', () => {
   if (roomLiveStatus === 'closing' || roomActionPending === 'stop') return
   if (officialLive() || roomActionPending === 'start') openStopDialog()

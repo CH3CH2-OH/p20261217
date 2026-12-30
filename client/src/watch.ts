@@ -6,7 +6,7 @@ import { openRoomSocket } from './room.js'
 import { createChatKey } from './chatKey.js'
 import { reportedLine } from './reportCopy.js'
 import { muteNotice } from './muteCopy.js'
-import { closedReason } from './whep.js'
+import { closedReason, watchStream } from './whep.js'
 import { bindLiveMuteButton, closeLiveSound, liveSoundNeedsTap, openLiveSound, unlockLiveSound } from './liveSound.js'
 import { createHostSpeechSync } from './hostSpeechSync.js'
 import { watchReturnUrl } from './watchReturn.js'
@@ -307,6 +307,8 @@ let socket: { readyState: number, send: (data: string) => 'sent' | 'queued', clo
 let queuedSend = false
 let stopPlayback: (() => void) | null = null
 let playingUrl = ''
+let stopWhep: (() => void) | null = null
+let playingWhepUrl = ''
 let live = false
 let player: { id: string, nickname: string, avatarUrl: string, chatToken: string, appId?: string } | null = null
 let tierChosen = false
@@ -1254,6 +1256,7 @@ function hideLivePlay() {
 }
 
 function play(playbackUrl: string) {
+  stopWhepOnly()
   stopPlayback?.()
   let active = true
   stopPlayback = () => { active = false }
@@ -1332,11 +1335,104 @@ function play(playbackUrl: string) {
   }
 }
 
+function stopWhepOnly() {
+  const stop = stopWhep
+  stopWhep = null
+  playingWhepUrl = ''
+  stop?.()
+}
+
+function stopAllPlayback() {
+  stopPlayback?.()
+  stopPlayback = null
+  stopWhepOnly()
+}
+
+function playWhep(whepUrl: string, fallbackUrl: string | null) {
+  stopPlayback?.()
+  stopPlayback = null
+  stopWhepOnly()
+  let active = true
+  let detach: () => void = () => {}
+  playingWhepUrl = whepUrl
+  status.textContent = '正在等待画面'
+  soundUnlock.disarm()
+  keepLiveVideoInline(video)
+  livePlayback = null
+  startedByTap = false
+  showLiveLoading()
+  let soundTried = false
+
+  const onTime = () => {
+    if (!active) return
+    if (pictureReady()) {
+      hideLiveLoading()
+      hideLivePlay()
+      if (live) status.textContent = ''
+      return
+    }
+    showLivePlay()
+  }
+  const onFrame = () => {
+    if (!active) return
+    if (video.paused) video.play().catch(() => {})
+    showLivePlay()
+  }
+  const onPlaying = () => {
+    hideLiveLoading()
+    hideLivePlay()
+    if (live) status.textContent = ''
+    if (soundTried) return
+    soundTried = true
+    if (liveSoundNeedsTap() && !startedByTap) {
+      keepLiveVideoInline(video)
+      soundUnlock.arm()
+      paintLiveMute()
+      return
+    }
+    openSound()
+  }
+  video.addEventListener('timeupdate', onTime)
+  video.addEventListener('loadeddata', onFrame)
+  video.addEventListener('canplay', onFrame)
+  video.addEventListener('pause', onFrame)
+  video.addEventListener('loadeddata', onPlaying)
+  detach = () => {
+    video.removeEventListener('timeupdate', onTime)
+    video.removeEventListener('loadeddata', onFrame)
+    video.removeEventListener('canplay', onFrame)
+    video.removeEventListener('pause', onFrame)
+    video.removeEventListener('loadeddata', onPlaying)
+  }
+  stopWhep = () => { active = false; detach() }
+
+  void watchStream(video, whepUrl).then((close) => {
+    if (!active || playingWhepUrl !== whepUrl) {
+      close()
+      return
+    }
+    stopWhep = () => { active = false; detach(); close() }
+  }).catch(() => {
+    if (!active || playingWhepUrl !== whepUrl) return
+    active = false
+    detach()
+    stopWhep = null
+    playingWhepUrl = ''
+    if (fallbackUrl) {
+      play(fallbackUrl)
+    } else {
+      hideLiveLoading()
+      status.textContent = '无法连接直播画面'
+    }
+  })
+}
+
 livePlay.addEventListener('click', () => {
   startedByTap = true
   if (video.paused) {
     keepLiveVideoInline(video)
-    livePlayback?.play()
+    if (livePlayback) livePlayback.play()
+    else video.play().catch(() => {})
     return
   }
   openSound()
@@ -1618,7 +1714,7 @@ function showCaption(event: { say?: string, hostName?: string, replyTo?: { id?: 
   caption.hidden = false
 }
 
-function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?: string, replyTo?: { id?: string, nickname?: string, text?: string } | null, start?: number, end?: number, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, error?: string, reason?: string, status?: string, playbackUrl?: string, caption?: string, chats?: { id?: string, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, from?: string }[], items?: { id?: string, tier?: string, text?: string, seconds?: number, price?: number, sentAt?: number, status?: MineDanmaku['status'] }[], count?: number, viewers?: { nickname?: string, avatarUrl?: string }[], name?: string, emoji?: string, balance?: number, currency?: string, from?: string }) {
+function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?: string, replyTo?: { id?: string, nickname?: string, text?: string } | null, start?: number, end?: number, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, error?: string, reason?: string, status?: string, playbackUrl?: string, whepUrl?: string, caption?: string, chats?: { id?: string, nickname?: string, avatarUrl?: string, text?: string, tier?: string, seconds?: number, price?: number, sentAt?: number, from?: string }[], items?: { id?: string, tier?: string, text?: string, seconds?: number, price?: number, sentAt?: number, status?: MineDanmaku['status'] }[], count?: number, viewers?: { nickname?: string, avatarUrl?: string }[], name?: string, emoji?: string, balance?: number, currency?: string, from?: string }) {
   if (event.type === 'audience') showAudience(event)
   if (event.type === 'speech') hostSpeech.delay(() => showCaption(event))
   if (event.type === 'chat') {
@@ -1686,8 +1782,7 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
   if (event.type === 'session.closed') {
     live = false
     playingUrl = ''
-    stopPlayback?.()
-    stopPlayback = null
+    stopAllPlayback()
     soundUnlock.disarm()
     video.muted = true
     paintLiveMute()
@@ -1707,15 +1802,19 @@ function onRoomEvent(event: { type: string, id?: string, say?: string, hostName?
     }
     if (onAir) enterLiveStudio()
     roomStatus = event.status || ''
-    live = event.status === 'live' && Boolean(event.playbackUrl)
-    if (live && event.playbackUrl && playingUrl !== event.playbackUrl) {
-      playingUrl = event.playbackUrl
-      play(event.playbackUrl)
+    const whepUrl = typeof event.whepUrl === 'string' ? event.whepUrl : ''
+    const fallbackUrl = typeof event.playbackUrl === 'string' ? event.playbackUrl : ''
+    live = event.status === 'live' && Boolean(whepUrl || fallbackUrl)
+    if (live) {
+      if (whepUrl) {
+        if (playingWhepUrl !== whepUrl) playWhep(whepUrl, fallbackUrl || null)
+      } else if (fallbackUrl && playingUrl !== fallbackUrl) {
+        play(fallbackUrl)
+      }
     }
     if (!live) {
       playingUrl = ''
-      stopPlayback?.()
-      stopPlayback = null
+      stopAllPlayback()
       soundUnlock.disarm()
       video.muted = true
       paintLiveMute()
@@ -2227,7 +2326,7 @@ document.querySelector('#charge-ok')!.addEventListener('click', () => {
   })
 })
 
-window.addEventListener('beforeunload', () => stopPlayback?.())
+window.addEventListener('beforeunload', () => stopAllPlayback())
 
 async function finishRecharge() {
   const query = new URLSearchParams(location.search)

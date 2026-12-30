@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 export const reconnectDelays = [1000, 2000, 4000]
 
 export function normalizeVoices(payload) {
@@ -226,14 +228,18 @@ export function createGuhwooGateway({ fetch, connectSocket, apiBase = 'https://a
         async sessionInfo() {
           const payload = await request(config.apiKey, 'GET', `/v1/live/sessions/${sessionId}`)
           return {
+            status: payload.status || null,
             billedSeconds: payload.billed_seconds ?? null,
             image: payload.image || payload.current_image || null,
             rtmp: Array.isArray(payload.rtmp) ? payload.rtmp : null,
+            minReplyLines: payload.min_reply_lines ?? null,
+            maxReplyLines: payload.max_reply_lines ?? null,
           }
         },
         ready: async () => {},
-        userText(text, name) {
-          socket.send(JSON.stringify({ type: 'user_text', text, name }))
+        userText(text, name, id) {
+          const messageId = String(id || '').trim() || randomUUID()
+          socket.send(JSON.stringify({ type: 'user_text', id: messageId, text, name }))
         },
         command(message) {
           socket.send(JSON.stringify(message))
