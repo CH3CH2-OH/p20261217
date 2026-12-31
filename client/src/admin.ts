@@ -19,6 +19,7 @@ const tabBurn = document.querySelector<HTMLButtonElement>('#tab-burn')!
 const tabProducts = document.querySelector<HTMLButtonElement>('#tab-products')!
 const tabReports = document.querySelector<HTMLButtonElement>('#tab-reports')!
 const tabUsers = document.querySelector<HTMLButtonElement>('#tab-users')!
+const tabStats = document.querySelector<HTMLButtonElement>('#tab-stats')!
 const tabAccounts = document.querySelector<HTMLButtonElement>('#tab-accounts')!
 const panelRoles = document.querySelector<HTMLElement>('#panel-roles')!
 const panelRoom = document.querySelector<HTMLElement>('#panel-room')!
@@ -28,11 +29,22 @@ const panelBurn = document.querySelector<HTMLElement>('#panel-burn')!
 const panelProducts = document.querySelector<HTMLElement>('#panel-products')!
 const panelReports = document.querySelector<HTMLElement>('#panel-reports')!
 const panelUsers = document.querySelector<HTMLElement>('#panel-users')!
+const panelStats = document.querySelector<HTMLElement>('#panel-stats')!
 const panelAccounts = document.querySelector<HTMLElement>('#panel-accounts')!
-const panels = { roles: panelRoles, room: panelRoom, basic: panelBasic, library: panelLibrary, burn: panelBurn, products: panelProducts, reports: panelReports, users: panelUsers, accounts: panelAccounts }
-const tabs = { roles: tabRoles, room: tabRoom, basic: tabBasic, library: tabLibrary, burn: tabBurn, products: tabProducts, reports: tabReports, users: tabUsers, accounts: tabAccounts }
+const panels = { roles: panelRoles, room: panelRoom, basic: panelBasic, library: panelLibrary, burn: panelBurn, products: panelProducts, reports: panelReports, users: panelUsers, stats: panelStats, accounts: panelAccounts }
+const tabs = { roles: tabRoles, room: tabRoom, basic: tabBasic, library: tabLibrary, burn: tabBurn, products: tabProducts, reports: tabReports, users: tabUsers, stats: tabStats, accounts: tabAccounts }
 const viewerRows = document.querySelector<HTMLElement>('#viewer-rows')!
 const viewerEmpty = document.querySelector<HTMLElement>('#viewer-empty')!
+const statsForm = document.querySelector<HTMLFormElement>('#stats-form')!
+const statsFrom = document.querySelector<HTMLInputElement>('#stats-from')!
+const statsTo = document.querySelector<HTMLInputElement>('#stats-to')!
+const statsError = document.querySelector<HTMLElement>('#stats-error')!
+const statsUv = document.querySelector<HTMLElement>('#stats-uv')!
+const statsDays = document.querySelector<HTMLElement>('#stats-days')!
+const statsCurrent = document.querySelector<HTMLElement>('#stats-current')!
+const statsCurrentBody = document.querySelector<HTMLElement>('#stats-current-body')!
+const statsRounds = document.querySelector<HTMLElement>('#stats-rounds')!
+const statsRoundsEmpty = document.querySelector<HTMLElement>('#stats-rounds-empty')!
 const burnList = document.querySelector<HTMLElement>('#burn-list')!
 const burnEmpty = document.querySelector<HTMLElement>('#burn-empty')!
 const burnImport = document.querySelector<HTMLInputElement>('#burn-import')!
@@ -635,6 +647,11 @@ tabReports.addEventListener('click', () => {
 tabUsers.addEventListener('click', () => {
   showConfig('users')
   loadViewers().catch(showError)
+})
+tabStats.addEventListener('click', () => {
+  showConfig('stats')
+  statsError.hidden = true
+  loadStats().catch(showError)
 })
 tabAccounts.addEventListener('click', () => {
   showConfig('accounts')
@@ -2126,6 +2143,46 @@ function formatDateTime(iso: string | null | undefined): string {
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
+
+function statsDanmakuText(counts: Record<string, number> = {}) {
+  return `普通弹幕 ${counts.plain || 0} · 蓝色 SC ${counts.blue || 0} · 绿色 SC ${counts.green || 0} · 黄色 SC ${counts.yellow || 0} · 红色 SC ${counts.red || 0}`
+}
+
+function statsRoundText(record: { startedAt?: string, endedAt?: string | null, seconds?: number, hostName?: string, uniqueViewers?: number, danmakuTotal?: number, danmaku?: Record<string, number>, income?: number }) {
+  const ended = record.endedAt ? formatDateTime(record.endedAt) : '进行中'
+  return `${formatDateTime(record.startedAt || '')} ~ ${ended} · 时长 ${formatDuration(record.seconds)} · ${record.hostName || '未命名'} · 去重观看人数 ${record.uniqueViewers || 0} · 弹幕总数 ${record.danmakuTotal || 0} · ${statsDanmakuText(record.danmaku)} · 总收入 ${record.income || 0} KK币`
+}
+
+async function loadStats(from = '', to = '') {
+  const body = await client().getStats(from, to)
+  // GET /api/admin/stats
+  statsFrom.value = body.from || from
+  statsTo.value = body.to || to
+  statsUv.textContent = String(body.uv || 0)
+  statsUv.title = '累计 UV'
+  statsDays.textContent = String(body.days || 1)
+  const current = body.current
+  statsCurrent.hidden = !current
+  statsCurrentBody.textContent = current ? statsRoundText(current) : ''
+  const rounds = Array.isArray(body.rounds) ? body.rounds : []
+  statsRounds.replaceChildren()
+  statsRoundsEmpty.hidden = rounds.length > 0
+  for (const record of rounds) {
+    const item = document.createElement('li')
+    item.textContent = statsRoundText(record)
+    statsRounds.append(item)
+  }
+}
+
+statsForm.addEventListener('submit', (event) => {
+  event.preventDefault()
+  if (!statsFrom.value || !statsTo.value || statsTo.value < statsFrom.value) {
+    statsError.hidden = false
+    return
+  }
+  statsError.hidden = true
+  loadStats(statsFrom.value, statsTo.value).catch(showError)
+})
 
 function formatDuration(seconds: number | null | undefined): string {
   const total = Math.max(0, Math.floor(Number.isFinite(Number(seconds)) ? Number(seconds) : 0))

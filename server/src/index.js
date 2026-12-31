@@ -32,6 +32,7 @@ import { createAdminLockout } from './adminLockout.js'
 import { createAdminLoginLogs } from './adminLoginLogs.js'
 import { createAdminActionLogs } from './adminActionLogs.js'
 import { createViewerActivity } from './viewerActivity.js'
+import { createLiveStats } from './liveStats.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const store = createConfigStore({ dataDir: path.join(root, 'data'), projectRoot: root })
@@ -41,6 +42,11 @@ const adminLockout = createAdminLockout()
 const adminLoginLogs = createAdminLoginLogs({ file: path.join(root, 'data', 'adminLoginLogs.json') })
 const adminActionLogs = createAdminActionLogs({ file: path.join(root, 'data', 'adminActionLogs.json') })
 const viewerActivity = createViewerActivity({ file: path.join(root, 'data', 'viewerActivity.json') })
+const liveStats = createLiveStats({
+  file: path.join(root, 'data', 'liveStats.json'),
+  timeZone: () => store.loadSchedule().timezone || 'Asia/Shanghai',
+})
+liveStats.recoverUnfinished()
 const gateway = createGuhwooGateway({
   fetch: globalThis.fetch,
   connectSocket(url) {
@@ -161,7 +167,10 @@ const shop = createFunloomShop(store, funloomLogin, {
   holdsFile: path.join(root, 'data', 'danmakuHolds.json'),
   allowedOrigins,
   broadcast: (event) => broadcastGift(event),
-  onContribution: (entry) => addContribution(entry.playerId, entry.amount),
+  onContribution: (entry) => {
+    addContribution(entry.playerId, entry.amount)
+    try { liveStats.recordIncome(entry.amount) } catch { /* stats must not break charging */ }
+  },
   onSpend: (entry) => viewerActivity.recordSpend(entry),
 })
 await shop.recoverHolds()
@@ -208,6 +217,14 @@ room.subscribe((event) => {
       hostName: store.publicGuhwoo().hostName || '',
       roleId: store.activeRoleId() || '',
     })
+    try {
+      liveStats.beginRound({
+        sessionId: currentState.sessionId || '',
+        hostName: store.publicGuhwoo().hostName || '',
+        roleId: store.activeRoleId() || '',
+      })
+      for (const visitor of watchingVisitors()) liveStats.recordVisit(visitor)
+    } catch { /* stats must not break live */ }
     capturePeak()
     if (shouldCaptureOverlay()) {
       overlayCapture.start({ streamKey: store.loadGuhwoo().streamKey, startedAt: broadcastStartedAt })
@@ -217,6 +234,7 @@ room.subscribe((event) => {
     overlayCapture.stop()
     broadcastOpen = false
     store.finishBroadcast(new Date(), sessionStats())
+    try { liveStats.finishRound() } catch { /* stats must not break live */ }
     resetSessionStats()
     const streamKey = store.loadGuhwoo().streamKey
     const roleId = store.activeRoleId()
@@ -229,6 +247,7 @@ let publishAudience = () => {}
 let sessionStats = () => ({ viewers: 0, chats: 0 })
 let resetSessionStats = () => {}
 let capturePeak = () => {}
+let watchingVisitors = () => []
 const server = createApp({
   store,
   adminToken: process.env.ADMIN_TOKEN || '',
@@ -250,6 +269,7 @@ const server = createApp({
   adminLoginLogs,
   adminActionLogs,
   viewerActivity,
+  liveStats,
   shop,
   scheduler,
   onScheduleSaved: () => {
@@ -286,6 +306,12 @@ const hub = attachHub(server, {
   chatMute: (playerId) => mutes.current(playerId),
   onPublish: (event) => overlayCapture.onPublish(event),
   onSpend: (entry) => viewerActivity.recordSpend(entry),
+  onWatch: (visitor) => {
+    try { liveStats.recordVisit(visitor) } catch { /* stats must not break watch */ }
+  },
+  onDanmaku: (tier) => {
+    try { liveStats.recordDanmaku(tier) } catch { /* stats must not break chat */ }
+  },
 })
 kickAccount = hub.kickAccount
 kickViewers = hub.kickAll
@@ -300,6 +326,7 @@ addContribution = hub.addContribution
 sessionStats = hub.sessionStats
 resetSessionStats = hub.resetSessionStats
 capturePeak = hub.capturePeak
+watchingVisitors = hub.watchingVisitors
 const port = Number(process.env.PORT || 3000)
 const host = process.env.HOST || '0.0.0.0'
 await packFinishedFlvs({ recordDir, catalog })

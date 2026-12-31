@@ -87,7 +87,7 @@ function httpError(status, message) {
   return Object.assign(new Error(message), { status })
 }
 
-export function attachHub(server, { room, allowedOrigins, viewer = () => null, virtualOnline = () => 0, chargeDanmaku = null, quoteDanmaku = null, collectDanmaku = null, releaseDanmaku = null, moderateChat = null, chatMute = null, now = () => Date.now(), onPublish = () => {}, onSpend = null } = {}) {
+export function attachHub(server, { room, allowedOrigins, viewer = () => null, virtualOnline = () => 0, chargeDanmaku = null, quoteDanmaku = null, collectDanmaku = null, releaseDanmaku = null, moderateChat = null, chatMute = null, now = () => Date.now(), onPublish = () => {}, onSpend = null, onWatch = () => {}, onDanmaku = () => {} } = {}) {
   const wss = new WebSocketServer({ noServer: true })
   const sockets = new Set()
   const contributions = new Map()
@@ -219,6 +219,7 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
           send(ws, { type: 'live.state', ...room.getState() })
           publishAudience()
           sendDanmaku(ws)
+          onWatch({ playerId: '', ip: ws.ip })
           return
         }
         if (message.type === 'hello') {
@@ -235,6 +236,7 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
           publishAudience()
           sendDanmaku(ws)
           sendMine(ws)
+          onWatch({ playerId: player.id, ip: ws.ip })
           return
         }
         if (message.type === 'chat') {
@@ -321,7 +323,10 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
               if (!DANMAKU_TIERS.has(tier)) readDanmaku({ id: messageId }, { keepVisible: true })
             }
             await room.chat(ws.player, text, tier, seconds, price, messageId)
-            if (room.getState?.().status === 'live') chatCount += 1
+            if (room.getState?.().status === 'live') {
+              chatCount += 1
+              onDanmaku(tier)
+            }
           } catch (error) {
             send(ws, { type: 'error', error: error.message })
           }
@@ -443,6 +448,11 @@ export function attachHub(server, { room, allowedOrigins, viewer = () => null, v
     resetSessionStats() {
       peakViewers = 0
       chatCount = 0
+    },
+    watchingVisitors() {
+      return [...sockets]
+        .filter((socket) => socket.readyState === 1 && socket.watching)
+        .map((socket) => ({ playerId: socket.player?.playerId || '', ip: socket.ip }))
     },
   }
 }

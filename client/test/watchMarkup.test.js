@@ -1407,6 +1407,26 @@ test('admin has a users tab for viewer spend details', () => {
   assert.match(script, /day\.day/)
 })
 
+test('admin has a stats tab for live uv and round records', () => {
+  const html = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
+  const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')
+  const api = fs.readFileSync(new URL('../src/api.js', import.meta.url), 'utf8')
+  assert.match(html, /id="tab-stats"/)
+  assert.match(html, /id="panel-stats"/)
+  assert.match(html, />统计</)
+  assert.match(html, /id="stats-from"/)
+  assert.match(html, /id="stats-to"/)
+  assert.match(html, /id="stats-query"/)
+  assert.match(html, /id="stats-uv"/)
+  assert.match(html, /id="stats-current"/)
+  assert.match(html, /id="stats-rounds"/)
+  assert.match(html, /这段时间还没有直播记录/)
+  assert.match(api, /\/api\/admin\/stats/)
+  assert.match(script, /getStats/)
+  assert.match(script, /累计 UV/)
+  assert.match(script, /去重观看人数/)
+})
+
 test('admin opens on a login form and has an accounts tab', () => {
   const html = fs.readFileSync(new URL('../admin.html', import.meta.url), 'utf8')
   const script = fs.readFileSync(new URL('../src/admin.ts', import.meta.url), 'utf8')

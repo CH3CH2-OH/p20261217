@@ -90,6 +90,7 @@ export function api(base, tokenReader, fetchImpl = fetch) {
     listActionLogs: () => request('/api/admin/action-logs'),
     listViewers: () => request('/api/admin/viewers'),
     refreshViewer: (id) => request(`/api/admin/viewers/${encodeURIComponent(id)}`),
+    getStats: (from, to) => request(`/api/admin/stats?from=${encodeURIComponent(from || '')}&to=${encodeURIComponent(to || '')}`),
     createUser: (value) => request('/api/admin/users', { method: 'POST', body: JSON.stringify(value) }),
     saveUserPassword: (username, password) => request(`/api/admin/users/${encodeURIComponent(username)}`, { method: 'PUT', body: JSON.stringify({ password }) }),
     deleteUser: (username) => request(`/api/admin/users/${encodeURIComponent(username)}`, { method: 'DELETE' }),

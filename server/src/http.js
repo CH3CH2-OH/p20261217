@@ -205,7 +205,7 @@ function presentSchedule(store, scheduler) {
   }
 }
 
-export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null, adminActionLogs = null, viewerActivity = null, recordBurn = recordBurnEnabled(), avatarDir = '', burnQueue = null, burnEnv = null, kickViewers = () => {}, adminAccess = null, adminLockout = null }) {
+export function createApp({ store, adminToken, allowedOrigins, room, roleTest = null, voices, assetsDir = null, media = null, funloomLogin = null, scheduler = null, onScheduleSaved = null, catalog = null, shop = null, reports = null, mutes = null, danmakuPrefs = null, unlockLives = null, liveStatus = null, avatars = null, adminUsers = null, adminLoginLogs = null, adminActionLogs = null, viewerActivity = null, recordBurn = recordBurnEnabled(), avatarDir = '', burnQueue = null, burnEnv = null, kickViewers = () => {}, adminAccess = null, adminLockout = null, liveStats = null }) {
   const sessions = adminUsers ? createAdminSessions({ users: adminUsers }) : null
   function currentAdmin(req) {
     return sessions?.userFor(bearer(req)) || ''
@@ -325,6 +325,13 @@ export function createApp({ store, adminToken, allowedOrigins, room, roleTest = 
           try { balance = await shop.balanceFor(user.id) } catch { balance = null }
         }
         return send(res, 200, { user, balance })
+      }
+      if (liveStats && req.method === 'GET' && url.pathname === '/api/admin/stats') {
+        if (!requireAdmin(req, res)) return
+        return send(res, 200, liveStats.query({
+          from: url.searchParams.get('from') || '',
+          to: url.searchParams.get('to') || '',
+        }))
       }
       if (adminUsers && req.method === 'POST' && url.pathname === '/api/admin/logout') {
         sessions.logout(bearer(req))

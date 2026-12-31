@@ -123,6 +123,17 @@ test('viewer refresh uses the admin bearer token', async () => {
   assert.equal(calls[0][2], 'Bearer secret')
 })
 
+test('stats query uses the admin bearer token', async () => {
+  const calls = []
+  const client = api('http://localhost:3000', () => 'secret', async (url, options) => {
+    calls.push([url, options.method, options.headers.authorization])
+    return { ok: true, json: async () => ({ uv: 0, rounds: [] }) }
+  })
+  await client.getStats('2026-12-31', '2026-12-31')
+  assert.equal(calls[0][0], 'http://localhost:3000/api/admin/stats?from=2026-12-31&to=2026-12-31')
+  assert.equal(calls[0][2], 'Bearer secret')
+})
+
 test('save sends the bearer token and surfaces the field error', async () => {
   const calls = []
   const client = api('http://localhost:3000', () => 'secret', async (url, options) => {
